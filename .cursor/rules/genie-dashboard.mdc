@@ -1,0 +1,53 @@
+---
+description: Genie Dashboard architecture, WebSocket contracts, sandboxing rules, and test commands
+alwaysApply: true
+---
+
+# Genie Dashboard Invariants
+
+Always stay strictly aligned with `docs/ARCHITECTURE.md`.
+
+## Shared Constants & Paths
+- Domain: `genie_dashboard`
+- Panel element tag: `genie-dashboard-panel`; per-card error boundary tag: `genie-card-boundary`
+- Panel bundle path: `custom_components/genie_dashboard/www/genie-dashboard-panel.js`
+- Panel served URL: `/genie_dashboard_static/genie-dashboard-panel.js` (via `hass.http.async_register_static_paths`)
+- Storage key/file: `genie_dashboard.<entry_id>` -> `.storage/genie_dashboard.<entry_id>` (version `1`)
+- ConfigEntry `data`: `title: str`, `icon: str` (default `mdi:magic-staff`), `url_path: str` (unique slug), optional `default_agent_id: str | None`
+
+## Integrations-Only Lifecycle
+- 1 `ConfigEntry` = 1 Genie Dashboard; no YAML support.
+- `async_setup_entry` registers the sidebar panel via `frontend.async_register_built_in_panel(hass, component_name="custom", sidebar_title=title, sidebar_icon=icon, frontend_url_path=url_path, config={"_panel_custom": {"name": "genie-dashboard-panel", "module_url": "/genie_dashboard_static/genie-dashboard-panel.js", "embed_iframe": False}, "entry_id": entry.entry_id, "title": title}, require_admin=False)`.
+- `async_unload_entry` removes the panel via `frontend.async_remove_panel(hass, url_path)` and cleans up runtime data and WS subscribers.
+- Enforce unique `url_path` in `config_flow.py` so multiple dashboards coexist cleanly.
+
+## Storage & Revision Rules
+- Empty dashboard starts with `revisions: []`, `current_index: -1`.
+- `can_undo = current_index >= 0` (undo from `0` moves to `-1`, empty state); `can_redo = current_index < len(revisions) - 1`.
+- Max `50` revisions: pushing while `current_index < len(revisions) - 1` truncates the redo tail; exceeding `50` evicts oldest revisions FIFO.
+- Push a new revision **only** when `cards` or `layout` actually changed (message-only Q&A creates no revision).
+
+## WebSocket API (`genie_dashboard/*`)
+Preserve exact command names, payloads, and error codes (`not_found`, `busy`, `invalid_prompt`, `validation_failed`, `agent_error`, `nothing_to_undo`, `nothing_to_redo`):
+- `genie_dashboard/get` (`{entry_id}`) -> `DashboardState`
+- `genie_dashboard/subscribe` (`{entry_id}`) -> streams `status`, `message`, `card_added`, `card_updated`, `cards_replaced`, `done`, `error`
+- `genie_dashboard/prompt` (`{entry_id, prompt, agent_id?}`) -> per-entry busy lock, streams updates, validates cards, returns `{assistant_message, mutated, state}`
+- `genie_dashboard/suggest` (`{entry_id, agent_id?}`) -> returns `{suggestion}`
+- `genie_dashboard/undo` (`{entry_id}`) -> persists, broadcasts `cards_replaced` + `done`, returns `{state}`
+- `genie_dashboard/redo` (`{entry_id}`) -> persists, broadcasts `cards_replaced` + `done`, returns `{state}`
+- `genie_dashboard/list_agents` (`{}`) -> returns `{agents: [{agent_id, name, is_default}]}`
+
+## Sandboxing ("No Dashboard Suicide")
+- Tier 1 declarative JSON-serializable Lovelace configs only. No raw HTML, `<script>`, `javascript:`/`vbscript:`/`data:text/html` URLs, `eval`, or arbitrary JS.
+- `validator.py` must validate every card (`dict` with non-empty string `type`), check entity IDs against `hass.states`, recursively strip unsafe keys (`__proto__`, `constructor`, `prototype`, `on*`, `innerHTML`, `outerHTML`, `srcdoc`) and unsafe URL schemes, reject banned card types, and enforce max card count & nesting depth.
+- Frontend host shell (`<genie-dashboard-panel>`) owns header, Undo/Redo, prompt input with rotating placeholders, Suggest button, right-aligned Agent selector (with `"Create new agent..."` navigating to `/config/integrations/dashboard` or `/config/voice-assistants/assistants`), and dismissible assistant banner — completely decoupled from the card canvas.
+- Wrap every rendered card in `<genie-card-boundary>` to catch sync/async creation and render errors with a recoverable fallback card.
+
+## Custom & HACS Card Preference
+- `card_discovery.py` discovers installed cards from `.storage/lovelace_resources`, `.storage/hacs.repositories`, and known custom mappings (`custom:area-card`, `custom:kiosk-satellite-card`, `custom:mushroom-*`, `custom:mini-graph-card`, etc.) and injects them into the agent prompt, preferring installed custom/HACS cards over generic core cards when appropriate.
+
+## Verification Commands
+- Backend tests: `pytest`
+- Frontend tests: `npm test`
+- Frontend typecheck: `npm run typecheck`
+- Frontend build: `npm run build`

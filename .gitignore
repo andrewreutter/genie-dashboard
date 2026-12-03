@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node
+node_modules/
+npm-debug.log*
+coverage/
+
+# macOS / IDE
+.DS_Store
+.idea/
+
+# Note: custom_components/genie_dashboard/www/ is intentionally NOT ignored.
+# HACS integrations ship the compiled frontend panel bundle directly in that directory.

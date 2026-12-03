@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Create Genie Dashboard",
+        "description": "Configure a new AI-assisted sidebar dashboard.",
+        "data": {
+          "title": "Dashboard title",
+          "icon": "Sidebar icon",
+          "url_path": "URL path",
+          "default_agent_id": "Default conversation agent"
+        },
+        "data_description": {
+          "url_path": "Unique lowercase URL slug for this dashboard (e.g. genie-living-room).",
+          "default_agent_id": "Optional Home Assistant conversation agent to use by default."
+        }
+      }
+    },
+    "error": {
+      "url_path_exists": "A dashboard with this URL path already exists.",
+      "invalid_url_path": "URL path must contain only lowercase letters, numbers, hyphens, or underscores."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Genie Dashboard options",
+        "description": "Update dashboard metadata and default conversation agent.",
+        "data": {
+          "title": "Dashboard title",
+          "icon": "Sidebar icon",
+          "default_agent_id": "Default conversation agent"
+        }
+      }
+    }
+  }
+}

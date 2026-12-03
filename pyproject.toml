@@ -1,0 +1,27 @@
+[project]
+name = "genie-dashboard"
+version = "0.1.0"
+description = "AI-powered, conversation-agent-driven Home Assistant dashboards"
+readme = "README.md"
+requires-python = ">=3.12"
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-asyncio>=0.24",
+  "pytest-cov>=5.0",
+  "ruff>=0.7",
+]
+# Optional full Home Assistant test harness; omit to run with lightweight HA mocks.
+ha = [
+  "pytest-homeassistant-custom-component",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
