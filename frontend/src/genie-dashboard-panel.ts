@@ -19,9 +19,138 @@ import { GenieDashboardWsClient } from "./ws-client";
 import type { UnsubscribeFn } from "./ws-client";
 
 export const CREATE_NEW_AGENT_VALUE = "__create_new_agent__";
-export const CREATE_AGENT_PATH = "/config/integrations/integration/conversation";
+export const CREATE_AGENT_PATH = "/config/voice-assistants/assistants";
+export const ADD_ASSISTANT_POLL_INTERVAL_MS = 50;
+export const ADD_ASSISTANT_POLL_TIMEOUT_MS = 5000;
 export const PLACEHOLDER_ROTATION_MS = 4500;
 export const CARD_HIGHLIGHT_MS = 1800;
+
+const VOICE_ASSISTANTS_PATH_PREFIX = "/config/voice-assistants";
+const SHADOW_SEARCH_SKIP_TAGS = new Set([
+  "HA-SIDEBAR",
+  "GENIE-DASHBOARD-PANEL",
+  "SCRIPT",
+  "STYLE",
+  "SVG",
+]);
+
+let activeAddAssistantTimer: ReturnType<typeof setTimeout> | null = null;
+
+function findElementDeep(
+  root: ParentNode,
+  tagName: string,
+  maxVisited = 2000,
+): HTMLElement | null {
+  const targetTag = tagName.toUpperCase();
+  const queue: ParentNode[] = [root];
+  let visited = 0;
+
+  while (queue.length > 0 && visited < maxVisited) {
+    const current = queue.shift()!;
+    if (current instanceof HTMLElement) {
+      visited += 1;
+      if (current.tagName === targetTag && current.isConnected) {
+        return current;
+      }
+      if (SHADOW_SEARCH_SKIP_TAGS.has(current.tagName)) {
+        continue;
+      }
+      if (current.shadowRoot) {
+        queue.push(current.shadowRoot);
+      }
+    }
+
+    const children = current.children;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child instanceof HTMLElement) {
+        if (child.tagName === targetTag && child.isConnected) {
+          return child;
+        }
+        if (!SHADOW_SEARCH_SKIP_TAGS.has(child.tagName)) {
+          queue.push(child);
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function tryTriggerAddAssistant(root: ParentNode = document): boolean {
+  const startNode: ParentNode = root.querySelector("home-assistant") ?? root;
+  const assistPref = findElementDeep(startNode, "assist-pref");
+  if (!assistPref) {
+    return false;
+  }
+
+  const addButton =
+    assistPref.shadowRoot?.querySelector<HTMLElement>(".add") ??
+    assistPref.querySelector<HTMLElement>(".add");
+  if (addButton) {
+    try {
+      addButton.click();
+    } catch {
+      // Leave the user on the Voice Assistants page if triggering fails.
+    }
+    return true;
+  }
+
+  const maybeAssistPref = assistPref as HTMLElement & {
+    _addPipeline?: () => void;
+  };
+  if (
+    (assistPref.shadowRoot?.childElementCount ?? 0) > 0 &&
+    typeof maybeAssistPref._addPipeline === "function"
+  ) {
+    try {
+      maybeAssistPref._addPipeline();
+    } catch {
+      // Leave the user on the Voice Assistants page if triggering fails.
+    }
+    return true;
+  }
+
+  return false;
+}
+
+export function cancelPendingAddAssistantDialog(): void {
+  if (activeAddAssistantTimer !== null) {
+    clearTimeout(activeAddAssistantTimer);
+    activeAddAssistantTimer = null;
+  }
+}
+
+export function scheduleOpenAddAssistantDialog(
+  root: ParentNode = document,
+  options?: { intervalMs?: number; timeoutMs?: number },
+): void {
+  cancelPendingAddAssistantDialog();
+
+  const intervalMs = options?.intervalMs ?? ADD_ASSISTANT_POLL_INTERVAL_MS;
+  const timeoutMs = options?.timeoutMs ?? ADD_ASSISTANT_POLL_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+
+  const attempt = (): void => {
+    activeAddAssistantTimer = null;
+
+    if (!window.location.pathname.startsWith(VOICE_ASSISTANTS_PATH_PREFIX)) {
+      return;
+    }
+
+    if (tryTriggerAddAssistant(root)) {
+      return;
+    }
+
+    if (Date.now() >= deadline) {
+      return;
+    }
+
+    activeAddAssistantTimer = setTimeout(attempt, intervalMs);
+  };
+
+  activeAddAssistantTimer = setTimeout(attempt, intervalMs);
+}
 
 export const EXAMPLE_PLACEHOLDERS: readonly string[] = [
   "Add a card for the Master Bedroom that includes the satellite",
@@ -594,6 +723,7 @@ export class GenieDashboardPanel extends LitElement {
       target.value = this._selectedAgentId;
       window.history.pushState(null, "", CREATE_AGENT_PATH);
       window.dispatchEvent(new Event("location-changed"));
+      scheduleOpenAddAssistantDialog();
       return;
     }
     this._selectedAgentId = target.value;

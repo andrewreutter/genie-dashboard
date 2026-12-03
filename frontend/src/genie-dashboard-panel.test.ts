@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "./genie-dashboard-panel";
 import {
+  ADD_ASSISTANT_POLL_INTERVAL_MS,
+  ADD_ASSISTANT_POLL_TIMEOUT_MS,
   CARD_HIGHLIGHT_MS,
   CREATE_AGENT_PATH,
   CREATE_NEW_AGENT_VALUE,
   EXAMPLE_PLACEHOLDERS,
   PLACEHOLDER_ROTATION_MS,
+  cancelPendingAddAssistantDialog,
 } from "./genie-dashboard-panel";
 import type { GenieDashboardPanel } from "./genie-dashboard-panel";
 import type { GenieCardBoundary } from "./card-error-boundary";
@@ -298,8 +301,10 @@ function setTextareaValue(input: HTMLTextAreaElement, value: string): void {
 
 describe("<genie-dashboard-panel>", () => {
   afterEach(() => {
+    cancelPendingAddAssistantDialog();
     vi.useRealTimers();
     document.body.innerHTML = "";
+    window.history.replaceState(null, "", "/");
     vi.restoreAllMocks();
   });
 
@@ -435,7 +440,7 @@ describe("<genie-dashboard-panel>", () => {
   });
 
   describe("3. Agent dropdown & '+ Create new agent...' navigation", () => {
-    it("renders agents, a disabled divider, and '+ Create new agent...' and navigates on selection while restoring value", async () => {
+    it("renders agents, a disabled divider, and '+ Create new agent...' and navigates to Voice Assistants while restoring value", async () => {
       const agents: AgentInfo[] = [
         { agent_id: "agent.ha", name: "Home Assistant", is_default: false },
         { agent_id: "agent.claude", name: "Claude", is_default: true },
@@ -456,6 +461,7 @@ describe("<genie-dashboard-panel>", () => {
       expect(options[3].textContent?.trim()).toBe("+ Create new agent...");
 
       expect(select.value).toBe("agent.claude");
+      expect(CREATE_AGENT_PATH).toBe("/config/voice-assistants/assistants");
 
       const pushStateSpy = vi.spyOn(window.history, "pushState");
       const locationChangedHandler = vi.fn();
@@ -473,6 +479,107 @@ describe("<genie-dashboard-panel>", () => {
       } finally {
         window.removeEventListener("location-changed", locationChangedHandler);
       }
+    });
+
+    it("opens the Add assistant dialog once <assist-pref> mounts inside Home Assistant's shadow DOM", async () => {
+      vi.useFakeTimers();
+
+      const { panel } = await mountPanel();
+      const select = getAgentSelect(panel);
+
+      select.value = CREATE_NEW_AGENT_VALUE;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await panel.updateComplete;
+
+      // Simulate Home Assistant asynchronously mounting the Voice Assistants page.
+      await vi.advanceTimersByTimeAsync(ADD_ASSISTANT_POLL_INTERVAL_MS * 2);
+
+      const haRoot = document.createElement("home-assistant");
+      const haRootShadow = haRoot.attachShadow({ mode: "open" });
+
+      const haMain = document.createElement("home-assistant-main");
+      const haMainShadow = haMain.attachShadow({ mode: "open" });
+      haRootShadow.appendChild(haMain);
+
+      const resolver = document.createElement("partial-panel-resolver");
+      haMainShadow.appendChild(resolver);
+
+      const configPanel = document.createElement("ha-panel-config");
+      const voiceRouter = document.createElement("ha-config-voice-assistants");
+      const assistantsPage = document.createElement(
+        "ha-config-voice-assistants-assistants",
+      );
+      const assistantsShadow = assistantsPage.attachShadow({ mode: "open" });
+
+      const assistPref = document.createElement("assist-pref");
+      const assistPrefShadow = assistPref.attachShadow({ mode: "open" });
+      const addButton = document.createElement("button");
+      addButton.className = "add";
+      const onAddClick = vi.fn();
+      addButton.addEventListener("click", onAddClick);
+      assistPrefShadow.appendChild(addButton);
+
+      assistantsShadow.appendChild(assistPref);
+      voiceRouter.appendChild(assistantsPage);
+      configPanel.appendChild(voiceRouter);
+      resolver.appendChild(configPanel);
+      document.body.appendChild(haRoot);
+
+      await vi.advanceTimersByTimeAsync(ADD_ASSISTANT_POLL_INTERVAL_MS);
+      expect(onAddClick).toHaveBeenCalledTimes(1);
+
+      // Should not trigger again on subsequent ticks.
+      await vi.advanceTimersByTimeAsync(ADD_ASSISTANT_POLL_INTERVAL_MS * 5);
+      expect(onAddClick).toHaveBeenCalledTimes(1);
+    });
+
+    it("falls back to calling _addPipeline() if <assist-pref> renders without a .add button", async () => {
+      vi.useFakeTimers();
+
+      const { panel } = await mountPanel();
+      const select = getAgentSelect(panel);
+
+      select.value = CREATE_NEW_AGENT_VALUE;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await panel.updateComplete;
+
+      const assistPref = document.createElement("assist-pref") as HTMLElement & {
+        _addPipeline: ReturnType<typeof vi.fn>;
+      };
+      assistPref._addPipeline = vi.fn();
+      const shadow = assistPref.attachShadow({ mode: "open" });
+      shadow.appendChild(document.createElement("div"));
+      document.body.appendChild(assistPref);
+
+      await vi.advanceTimersByTimeAsync(ADD_ASSISTANT_POLL_INTERVAL_MS);
+      expect(assistPref._addPipeline).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops polling cleanly if the user navigates away or times out before <assist-pref> appears", async () => {
+      vi.useFakeTimers();
+
+      const { panel } = await mountPanel();
+      const select = getAgentSelect(panel);
+
+      select.value = CREATE_NEW_AGENT_VALUE;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await panel.updateComplete;
+
+      // Navigate elsewhere before <assist-pref> loads.
+      window.history.pushState(null, "", "/lovelace/0");
+      await vi.advanceTimersByTimeAsync(ADD_ASSISTANT_POLL_INTERVAL_MS);
+
+      const assistPref = document.createElement("assist-pref");
+      const shadow = assistPref.attachShadow({ mode: "open" });
+      const addButton = document.createElement("button");
+      addButton.className = "add";
+      const onAddClick = vi.fn();
+      addButton.addEventListener("click", onAddClick);
+      shadow.appendChild(addButton);
+      document.body.appendChild(assistPref);
+
+      await vi.advanceTimersByTimeAsync(ADD_ASSISTANT_POLL_TIMEOUT_MS + 500);
+      expect(onAddClick).not.toHaveBeenCalled();
     });
   });
 

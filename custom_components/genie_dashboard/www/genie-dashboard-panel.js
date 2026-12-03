@@ -1321,9 +1321,109 @@ class GenieDashboardWsClient {
 }
 
 const CREATE_NEW_AGENT_VALUE = "__create_new_agent__";
-const CREATE_AGENT_PATH = "/config/integrations/integration/conversation";
+const CREATE_AGENT_PATH = "/config/voice-assistants/assistants";
+const ADD_ASSISTANT_POLL_INTERVAL_MS = 50;
+const ADD_ASSISTANT_POLL_TIMEOUT_MS = 5000;
 const PLACEHOLDER_ROTATION_MS = 4500;
 const CARD_HIGHLIGHT_MS = 1800;
+const VOICE_ASSISTANTS_PATH_PREFIX = "/config/voice-assistants";
+const SHADOW_SEARCH_SKIP_TAGS = new Set([
+    "HA-SIDEBAR",
+    "GENIE-DASHBOARD-PANEL",
+    "SCRIPT",
+    "STYLE",
+    "SVG",
+]);
+let activeAddAssistantTimer = null;
+function findElementDeep(root, tagName, maxVisited = 2000) {
+    const targetTag = tagName.toUpperCase();
+    const queue = [root];
+    let visited = 0;
+    while (queue.length > 0 && visited < maxVisited) {
+        const current = queue.shift();
+        if (current instanceof HTMLElement) {
+            visited += 1;
+            if (current.tagName === targetTag && current.isConnected) {
+                return current;
+            }
+            if (SHADOW_SEARCH_SKIP_TAGS.has(current.tagName)) {
+                continue;
+            }
+            if (current.shadowRoot) {
+                queue.push(current.shadowRoot);
+            }
+        }
+        const children = current.children;
+        for (let i = 0; i < children.length; i += 1) {
+            const child = children[i];
+            if (child instanceof HTMLElement) {
+                if (child.tagName === targetTag && child.isConnected) {
+                    return child;
+                }
+                if (!SHADOW_SEARCH_SKIP_TAGS.has(child.tagName)) {
+                    queue.push(child);
+                }
+            }
+        }
+    }
+    return null;
+}
+function tryTriggerAddAssistant(root = document) {
+    const startNode = root.querySelector("home-assistant") ?? root;
+    const assistPref = findElementDeep(startNode, "assist-pref");
+    if (!assistPref) {
+        return false;
+    }
+    const addButton = assistPref.shadowRoot?.querySelector(".add") ??
+        assistPref.querySelector(".add");
+    if (addButton) {
+        try {
+            addButton.click();
+        }
+        catch {
+            // Leave the user on the Voice Assistants page if triggering fails.
+        }
+        return true;
+    }
+    const maybeAssistPref = assistPref;
+    if ((assistPref.shadowRoot?.childElementCount ?? 0) > 0 &&
+        typeof maybeAssistPref._addPipeline === "function") {
+        try {
+            maybeAssistPref._addPipeline();
+        }
+        catch {
+            // Leave the user on the Voice Assistants page if triggering fails.
+        }
+        return true;
+    }
+    return false;
+}
+function cancelPendingAddAssistantDialog() {
+    if (activeAddAssistantTimer !== null) {
+        clearTimeout(activeAddAssistantTimer);
+        activeAddAssistantTimer = null;
+    }
+}
+function scheduleOpenAddAssistantDialog(root = document, options) {
+    cancelPendingAddAssistantDialog();
+    const intervalMs = options?.intervalMs ?? ADD_ASSISTANT_POLL_INTERVAL_MS;
+    const timeoutMs = options?.timeoutMs ?? ADD_ASSISTANT_POLL_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    const attempt = () => {
+        activeAddAssistantTimer = null;
+        if (!window.location.pathname.startsWith(VOICE_ASSISTANTS_PATH_PREFIX)) {
+            return;
+        }
+        if (tryTriggerAddAssistant(root)) {
+            return;
+        }
+        if (Date.now() >= deadline) {
+            return;
+        }
+        activeAddAssistantTimer = setTimeout(attempt, intervalMs);
+    };
+    activeAddAssistantTimer = setTimeout(attempt, intervalMs);
+}
 const EXAMPLE_PLACEHOLDERS = [
     "Add a card for the Master Bedroom that includes the satellite",
     "Show living room lights and climate controls",
@@ -1766,6 +1866,7 @@ let GenieDashboardPanel = class GenieDashboardPanel extends i {
             target.value = this._selectedAgentId;
             window.history.pushState(null, "", CREATE_AGENT_PATH);
             window.dispatchEvent(new Event("location-changed"));
+            scheduleOpenAddAssistantDialog();
             return;
         }
         this._selectedAgentId = target.value;
@@ -2065,5 +2166,5 @@ GenieDashboardPanel = __decorate([
     t("genie-dashboard-panel")
 ], GenieDashboardPanel);
 
-export { CARD_HIGHLIGHT_MS, CREATE_AGENT_PATH, CREATE_NEW_AGENT_VALUE, EXAMPLE_PLACEHOLDERS, GenieDashboardPanel, PLACEHOLDER_ROTATION_MS };
+export { ADD_ASSISTANT_POLL_INTERVAL_MS, ADD_ASSISTANT_POLL_TIMEOUT_MS, CARD_HIGHLIGHT_MS, CREATE_AGENT_PATH, CREATE_NEW_AGENT_VALUE, EXAMPLE_PLACEHOLDERS, GenieDashboardPanel, PLACEHOLDER_ROTATION_MS, cancelPendingAddAssistantDialog, scheduleOpenAddAssistantDialog };
 //# sourceMappingURL=genie-dashboard-panel.js.map
