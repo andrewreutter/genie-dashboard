@@ -438,6 +438,7 @@ async def test_known_cards_include_config_hints_in_prompt(tmp_path: Path) -> Non
                 "items": [
                     {"type": "module", "url": "/local/community/kiosk-satellite-card/kiosk-satellite-card.js"},
                     {"type": "module", "url": "/local/community/area-card/area-card.js"},
+                    {"type": "module", "url": "/local/community/Bubble-Card/bubble-card.js"},
                 ]
             }
         },
@@ -451,8 +452,11 @@ async def test_known_cards_include_config_hints_in_prompt(tmp_path: Path) -> Non
     assert '"device"' in by_type["custom:kiosk-satellite-card"].config_hint
     assert by_type["custom:area-card"].config_hint is not None
     assert '"area"' in by_type["custom:area-card"].config_hint
+    assert by_type["custom:bubble-card"].config_hint is not None
+    assert "collapsible" in by_type["custom:bubble-card"].config_hint
 
     prompt = format_discovered_cards_for_prompt(cards)
     assert "ASSIST SATELLITE DEVICES" in prompt
     assert '"device": "<device_id>"' in prompt
     assert '"area": "<area_id>"' in prompt
+    assert "NOT a container card" in prompt

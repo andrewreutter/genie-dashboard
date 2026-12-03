@@ -1092,6 +1092,7 @@ const panelStyles = i$3 `
     grid-template-columns: repeat(var(--genie-columns, 2), minmax(0, 1fr));
     gap: 16px;
     align-items: start;
+    align-content: start;
   }
 
   .canvas--masonry {
@@ -1099,6 +1100,12 @@ const panelStyles = i$3 `
     grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
     gap: 16px;
     align-items: start;
+    align-content: start;
+  }
+
+  .canvas--grid > genie-card-boundary[full-width],
+  .canvas--masonry > genie-card-boundary[full-width] {
+    grid-column: 1 / -1;
   }
 
   /* ==========================================================================
@@ -1454,6 +1461,19 @@ function extractErrorMessage(err, fallback) {
         return err.trim();
     }
     return fallback;
+}
+function isFullWidthCard(card) {
+    const type = typeof card.type === "string" ? card.type.trim().toLowerCase() : "";
+    if (type === "heading" || type === "custom:mushroom-title-card") {
+        return true;
+    }
+    if (type === "custom:bubble-card") {
+        const subType = typeof card.card_type === "string"
+            ? card.card_type.trim().toLowerCase()
+            : "";
+        return subType === "separator";
+    }
+    return false;
 }
 function createEmptyState(entryId, title) {
     return {
@@ -1917,6 +1937,7 @@ let GenieDashboardPanel = class GenieDashboardPanel extends i {
           .config=${card}
           .canUndo=${canUndo}
           ?highlighted=${this._highlightedIndices.has(index)}
+          ?full-width=${isFullWidthCard(card)}
         ></genie-card-boundary>
       `);
     }

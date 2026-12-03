@@ -1234,4 +1234,32 @@ describe("<genie-dashboard-panel>", () => {
       expect(ws.unsubscribe).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("10. Full-width section headers", () => {
+    it("marks separator and heading cards as full-width while leaving regular cards in grid columns", async () => {
+      const { panel } = await mountPanel({
+        state: {
+          cards: [
+            { type: "custom:bubble-card", card_type: "separator", name: "Audio" },
+            { type: "custom:bubble-card", card_type: "button", entity: "light.desk" },
+            { type: "heading", heading: "Video" },
+            { type: "custom:mushroom-title-card", title: "Media" },
+            { type: "custom:mushroom-media-player-card", entity: "media_player.tv" },
+          ],
+        },
+      });
+
+      const boundaries = Array.from(
+        panel.shadowRoot?.querySelectorAll("genie-card-boundary") ?? [],
+      );
+      expect(boundaries).toHaveLength(5);
+      expect(boundaries.map((b) => b.hasAttribute("full-width"))).toEqual([
+        true,
+        false,
+        true,
+        true,
+        false,
+      ]);
+    });
+  });
 });

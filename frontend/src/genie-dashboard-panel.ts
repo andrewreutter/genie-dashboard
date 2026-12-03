@@ -179,6 +179,21 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function isFullWidthCard(card: CardConfig): boolean {
+  const type = typeof card.type === "string" ? card.type.trim().toLowerCase() : "";
+  if (type === "heading" || type === "custom:mushroom-title-card") {
+    return true;
+  }
+  if (type === "custom:bubble-card") {
+    const subType =
+      typeof card.card_type === "string"
+        ? card.card_type.trim().toLowerCase()
+        : "";
+    return subType === "separator";
+  }
+  return false;
+}
+
 function createEmptyState(
   entryId: string,
   title: string,
@@ -773,6 +788,7 @@ export class GenieDashboardPanel extends LitElement {
           .config=${card}
           .canUndo=${canUndo}
           ?highlighted=${this._highlightedIndices.has(index)}
+          ?full-width=${isFullWidthCard(card)}
         ></genie-card-boundary>
       `,
     );

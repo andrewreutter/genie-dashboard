@@ -521,6 +521,7 @@ export const panelStyles = css`
     grid-template-columns: repeat(var(--genie-columns, 2), minmax(0, 1fr));
     gap: 16px;
     align-items: start;
+    align-content: start;
   }
 
   .canvas--masonry {
@@ -528,6 +529,12 @@ export const panelStyles = css`
     grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
     gap: 16px;
     align-items: start;
+    align-content: start;
+  }
+
+  .canvas--grid > genie-card-boundary[full-width],
+  .canvas--masonry > genie-card-boundary[full-width] {
+    grid-column: 1 / -1;
   }
 
   /* ==========================================================================

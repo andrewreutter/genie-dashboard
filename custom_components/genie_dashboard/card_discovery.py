@@ -165,6 +165,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Bubble Card",
                 description="Minimalist pill-style control, separator, and pop-up card.",
                 priority=75,
+                config_hint='Config: {"type": "custom:bubble-card", "card_type": "separator" | "button" | "media-player" | "climate" | "cover" | "select", ...} (NOT a container card — NEVER use "card_type": "collapsible" or a nested "cards" array; to group cards use standard "vertical-stack" or "grid", or place cards after a "separator" / "heading" card).',
             ),
         ),
     ),
