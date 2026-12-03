@@ -104,10 +104,18 @@ function isValidCardConfig(config) {
 }
 function extractHuiErrorMessage(el) {
     const candidate = el;
-    if (candidate._config &&
-        typeof candidate._config.error === "string" &&
-        candidate._config.error.trim()) {
-        return candidate._config.error.trim();
+    if (candidate._config) {
+        if (typeof candidate._config.message === "string" &&
+            candidate._config.message.trim()) {
+            return candidate._config.message.trim();
+        }
+        if (typeof candidate._config.error === "string" &&
+            candidate._config.error.trim()) {
+            return candidate._config.error.trim();
+        }
+    }
+    if (typeof candidate.message === "string" && candidate.message.trim()) {
+        return candidate.message.trim();
     }
     if (typeof candidate.error === "string" && candidate.error.trim()) {
         return candidate.error.trim();

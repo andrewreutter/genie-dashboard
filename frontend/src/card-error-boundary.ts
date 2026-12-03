@@ -43,15 +43,26 @@ function isValidCardConfig(config: unknown): config is CardConfig {
 
 function extractHuiErrorMessage(el: HTMLElement): string {
   const candidate = el as HTMLElement & {
-    _config?: { error?: unknown };
+    _config?: { error?: unknown; message?: unknown };
     error?: unknown;
+    message?: unknown;
   };
-  if (
-    candidate._config &&
-    typeof candidate._config.error === "string" &&
-    candidate._config.error.trim()
-  ) {
-    return candidate._config.error.trim();
+  if (candidate._config) {
+    if (
+      typeof candidate._config.message === "string" &&
+      candidate._config.message.trim()
+    ) {
+      return candidate._config.message.trim();
+    }
+    if (
+      typeof candidate._config.error === "string" &&
+      candidate._config.error.trim()
+    ) {
+      return candidate._config.error.trim();
+    }
+  }
+  if (typeof candidate.message === "string" && candidate.message.trim()) {
+    return candidate.message.trim();
   }
   if (typeof candidate.error === "string" && candidate.error.trim()) {
     return candidate.error.trim();

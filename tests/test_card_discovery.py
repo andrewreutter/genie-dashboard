@@ -426,3 +426,33 @@ def test_format_discovered_cards_for_prompt_populated() -> None:
     assert "`custom:area-card` (Area Card)" in output
     assert "Rich area overview card with lights, climate, and sensors." in output
     assert "`custom:my-widget-card` (My Widget Card)" in output
+
+
+async def test_known_cards_include_config_hints_in_prompt(tmp_path: Path) -> None:
+    """Known custom cards like kiosk-satellite-card and area-card expose config schema hints."""
+    _write_storage(
+        tmp_path,
+        "lovelace_resources",
+        {
+            "data": {
+                "items": [
+                    {"type": "module", "url": "/local/community/kiosk-satellite-card/kiosk-satellite-card.js"},
+                    {"type": "module", "url": "/local/community/area-card/area-card.js"},
+                ]
+            }
+        },
+    )
+
+    hass = _make_hass(tmp_path)
+    cards = await async_discover_custom_cards(hass)  # type: ignore[arg-type]
+    by_type = {c.card_type: c for c in cards}
+
+    assert by_type["custom:kiosk-satellite-card"].config_hint is not None
+    assert '"device"' in by_type["custom:kiosk-satellite-card"].config_hint
+    assert by_type["custom:area-card"].config_hint is not None
+    assert '"area"' in by_type["custom:area-card"].config_hint
+
+    prompt = format_discovered_cards_for_prompt(cards)
+    assert "ASSIST SATELLITE DEVICES" in prompt
+    assert '"device": "<device_id>"' in prompt
+    assert '"area": "<area_id>"' in prompt

@@ -434,4 +434,23 @@ describe("<genie-card-boundary>", () => {
     await boundary.updateComplete;
     expect(boundary.hasAttribute("highlighted")).toBe(false);
   });
+
+  it("extracts _config.message from hui-error-card returned by Home Assistant", async () => {
+    const errorCard = document.createElement("hui-error-card") as HTMLElement & {
+      _config?: { type: string; message: string };
+    };
+    errorCard._config = { type: "error", message: "device is required" };
+
+    window.loadCardHelpers = vi.fn().mockResolvedValue({
+      createCardElement: vi.fn().mockReturnValue(errorCard),
+    });
+
+    const boundary = await mountBoundary({
+      config: { type: "custom:kiosk-satellite-card", entity: "assist_satellite.test" },
+      hass: makeHass(),
+    });
+
+    const detail = boundary.shadowRoot?.querySelector(".card-error__detail");
+    expect(detail?.textContent?.trim()).toBe("device is required");
+  });
 });

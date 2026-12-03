@@ -801,3 +801,54 @@ class TestAsyncSuggest:
         with pytest.raises(AgentExecutionError) as exc_info2:
             await orchestrator2.async_suggest("entry-1")
         assert exc_info2.value.code == ERR_AGENT_ERROR
+
+    async def test_prompt_includes_assist_satellite_device_ids(self) -> None:
+        hass, _runtime, _store = _setup_hass_with_entry(
+            entity_registry={
+                "assist_satellite.living_room_kiosk": SimpleNamespace(
+                    area_id=None, device_id="dev-kiosk-123"
+                ),
+            },
+            device_registry={
+                "dev-kiosk-123": SimpleNamespace(
+                    area_id="living_room",
+                    name="Living Room Satellite",
+                    name_by_user="Mandoot",
+                ),
+            },
+            lovelace_resources=[
+                {
+                    "url": "/local/community/kiosk-satellite-card/kiosk-satellite-card.js",
+                    "type": "module",
+                }
+            ],
+            agent_response=_make_conversation_response(
+                json.dumps(
+                    {
+                        "assistant_message": "Added kiosk card.",
+                        "operations": [
+                            {
+                                "op": "add",
+                                "card": {
+                                    "type": "custom:kiosk-satellite-card",
+                                    "device": "dev-kiosk-123",
+                                },
+                            }
+                        ],
+                    }
+                )
+            ),
+        )
+
+        orchestrator = GenieAgentOrchestrator(hass)
+        result = await orchestrator.async_run_prompt("entry-1", "Add kiosk card")
+        assert result.mutated is True
+        assert result.cards == [
+            {"type": "custom:kiosk-satellite-card", "device": "dev-kiosk-123"}
+        ]
+
+        sent_prompt: str = hass.services.async_call.call_args.args[2]["text"]
+        assert "ASSIST SATELLITE DEVICES:" in sent_prompt
+        assert '"device_id": "dev-kiosk-123"' in sent_prompt
+        assert '"device_name": "Mandoot"' in sent_prompt
+        assert "device_id=dev-kiosk-123" in sent_prompt

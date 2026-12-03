@@ -431,6 +431,64 @@ class GenieAgentOrchestrator:
             return registry.get(key)
         return None
 
+    def _resolve_entity_metadata(
+        self,
+        entity_id: str,
+        attributes: dict[str, Any],
+        entity_registry: Any,
+        device_registry: Any,
+    ) -> tuple[str | None, str | None, str | None]:
+        """Resolve an entity's ``(area_id, device_id, device_name)`` via registries."""
+        area_id: str | None = None
+        device_id: str | None = None
+        device_name: str | None = None
+
+        reg_entry = self._lookup_registry_entry(entity_registry, entity_id, "entities")
+        if reg_entry is not None:
+            raw_area = (
+                reg_entry.get("area_id")
+                if isinstance(reg_entry, dict)
+                else getattr(reg_entry, "area_id", None)
+            )
+            if isinstance(raw_area, str) and raw_area.strip():
+                area_id = raw_area.strip()
+
+            raw_device_id = (
+                reg_entry.get("device_id")
+                if isinstance(reg_entry, dict)
+                else getattr(reg_entry, "device_id", None)
+            )
+            if isinstance(raw_device_id, str) and raw_device_id.strip():
+                device_id = raw_device_id.strip()
+                device_entry = self._lookup_registry_entry(
+                    device_registry, device_id, "devices"
+                )
+                if device_entry is not None:
+                    if area_id is None:
+                        dev_area = (
+                            device_entry.get("area_id")
+                            if isinstance(device_entry, dict)
+                            else getattr(device_entry, "area_id", None)
+                        )
+                        if isinstance(dev_area, str) and dev_area.strip():
+                            area_id = dev_area.strip()
+
+                    raw_dev_name = (
+                        device_entry.get("name_by_user") or device_entry.get("name")
+                        if isinstance(device_entry, dict)
+                        else getattr(device_entry, "name_by_user", None)
+                        or getattr(device_entry, "name", None)
+                    )
+                    if isinstance(raw_dev_name, str) and raw_dev_name.strip():
+                        device_name = raw_dev_name.strip()
+
+        if area_id is None:
+            attr_area = attributes.get("area_id")
+            if isinstance(attr_area, str) and attr_area.strip():
+                area_id = attr_area.strip()
+
+        return area_id, device_id, device_name
+
     def _resolve_entity_area_id(
         self,
         entity_id: str,
@@ -439,38 +497,10 @@ class GenieAgentOrchestrator:
         device_registry: Any,
     ) -> str | None:
         """Resolve an entity's ``area_id`` via entity/device registries or state attributes."""
-        reg_entry = self._lookup_registry_entry(entity_registry, entity_id, "entities")
-        if reg_entry is not None:
-            area_id = (
-                reg_entry.get("area_id")
-                if isinstance(reg_entry, dict)
-                else getattr(reg_entry, "area_id", None)
-            )
-            if isinstance(area_id, str) and area_id.strip():
-                return area_id.strip()
-
-            device_id = (
-                reg_entry.get("device_id")
-                if isinstance(reg_entry, dict)
-                else getattr(reg_entry, "device_id", None)
-            )
-            if isinstance(device_id, str) and device_id.strip():
-                device_entry = self._lookup_registry_entry(
-                    device_registry, device_id.strip(), "devices"
-                )
-                if device_entry is not None:
-                    dev_area = (
-                        device_entry.get("area_id")
-                        if isinstance(device_entry, dict)
-                        else getattr(device_entry, "area_id", None)
-                    )
-                    if isinstance(dev_area, str) and dev_area.strip():
-                        return dev_area.strip()
-
-        attr_area = attributes.get("area_id")
-        if isinstance(attr_area, str) and attr_area.strip():
-            return attr_area.strip()
-        return None
+        area_id, _device_id, _device_name = self._resolve_entity_metadata(
+            entity_id, attributes, entity_registry, device_registry
+        )
+        return area_id
 
     def _get_all_states(self) -> list[Any]:
         """Fetch all Home Assistant states safely."""
@@ -505,6 +535,8 @@ class GenieAgentOrchestrator:
         entities: list[dict[str, Any]] = []
         entities_by_area: dict[str, list[dict[str, Any]]] = {}
         entities_by_domain: dict[str, list[dict[str, Any]]] = {}
+        assist_satellite_devices: list[dict[str, Any]] = []
+        seen_satellite_device_ids: set[str] = set()
 
         for state_obj in self._get_all_states():
             if isinstance(state_obj, dict):
@@ -522,7 +554,7 @@ class GenieAgentOrchestrator:
             attributes = dict(attrs) if isinstance(attrs, dict) else {}
             domain = entity_id.split(".", 1)[0]
             friendly_name = attributes.get("friendly_name") or entity_id
-            area_id = self._resolve_entity_area_id(
+            area_id, device_id, device_name = self._resolve_entity_metadata(
                 entity_id, attributes, entity_registry, device_registry
             )
             area_name = area_name_by_id.get(area_id) if area_id else None
@@ -534,8 +566,21 @@ class GenieAgentOrchestrator:
                 "name": str(friendly_name),
                 "area_id": area_id,
                 "area_name": area_name,
+                "device_id": device_id,
             }
             entities.append(entity_info)
+
+            if domain == "assist_satellite" and device_id and device_id not in seen_satellite_device_ids:
+                seen_satellite_device_ids.add(device_id)
+                assist_satellite_devices.append(
+                    {
+                        "device_id": device_id,
+                        "device_name": device_name or str(friendly_name),
+                        "entity_id": entity_id,
+                        "area_id": area_id,
+                        "area_name": area_name,
+                    }
+                )
 
             area_bucket = area_name or area_id or "Unassigned"
             entities_by_area.setdefault(area_bucket, []).append(entity_info)
@@ -552,6 +597,7 @@ class GenieAgentOrchestrator:
             "entry_id": entry_id,
             "title": title,
             "areas": areas,
+            "assist_satellite_devices": assist_satellite_devices,
             "entities": entities,
             "entities_by_area": entities_by_area,
             "entities_by_domain": entities_by_domain,
@@ -644,13 +690,27 @@ class GenieAgentOrchestrator:
             if context["areas"]
             else "[]"
         )
+        satellite_devices = context.get("assist_satellite_devices") or []
+        satellite_devices_section = (
+            f"ASSIST SATELLITE DEVICES: {json.dumps(satellite_devices, ensure_ascii=False)}\n"
+            if satellite_devices
+            else ""
+        )
 
         # Summarize entities by area and domain concisely for the prompt.
         by_area_summary: dict[str, list[str]] = {}
         for area_label, items in context["entities_by_area"].items():
-            by_area_summary[area_label] = [
-                f"{item['entity_id']} ({item['name']}: {item['state']})" for item in items
-            ]
+            formatted_items: list[str] = []
+            for item in items:
+                if item.get("domain") == "assist_satellite" and item.get("device_id"):
+                    formatted_items.append(
+                        f"{item['entity_id']} ({item['name']}: {item['state']}, device_id={item['device_id']})"
+                    )
+                else:
+                    formatted_items.append(
+                        f"{item['entity_id']} ({item['name']}: {item['state']})"
+                    )
+            by_area_summary[area_label] = formatted_items
 
         by_domain_summary: dict[str, list[str]] = {
             domain: [item["entity_id"] for item in items]
@@ -668,12 +728,13 @@ class GenieAgentOrchestrator:
             "eval(), new Function(), inline event handlers (onclick/onerror/etc.), or banned "
             "script/HTML cards (e.g. custom:html-card, custom:html-template-card, "
             "custom:config-template-card).\n"
-            "- Only reference real entity_ids from the Home Assistant context below.\n\n"
+            "- Only reference real entity_ids, area_ids, and device_ids from the Home Assistant context below.\n\n"
             "CUSTOM & HACS CARD PREFERENCE:\n"
             f"{context['discovered_cards_prompt']}\n"
             "- Whenever installed, strongly prefer custom/HACS cards such as `custom:area-card` "
-            "(for room/area overviews), `custom:kiosk-satellite-card` (for assist_satellite "
-            "devices), and other discovered custom cards over generic core Lovelace cards.\n\n"
+            "(for room/area overviews, using `\"area\": \"<area_id>\"`), `custom:kiosk-satellite-card` "
+            "(for assist_satellite devices, using `\"device\": \"<device_id>\"` from ASSIST SATELLITE DEVICES), "
+            "and other discovered custom cards over generic core Lovelace cards.\n\n"
             "REQUIRED OUTPUT FORMAT:\n"
             "Respond with a single JSON object (no extra commentary outside JSON):\n"
             "{\n"
@@ -695,6 +756,7 @@ class GenieAgentOrchestrator:
             f"CURRENT LAYOUT: {current_layout_json}\n"
             f"CURRENT CARDS (0-indexed): {current_cards_json}\n"
             f"HOME ASSISTANT AREAS: {areas_text}\n"
+            f"{satellite_devices_section}"
             f"ENTITIES BY AREA: {json.dumps(by_area_summary, ensure_ascii=False)}\n"
             f"ENTITIES BY DOMAIN: {json.dumps(by_domain_summary, ensure_ascii=False)}\n\n"
             f"USER REQUEST: {user_prompt}"

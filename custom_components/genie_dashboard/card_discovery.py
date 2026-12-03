@@ -48,6 +48,7 @@ class DiscoveredCard:
     resource_url: str | None = None
     description: str | None = None
     priority: int = 0
+    config_hint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +59,7 @@ class _KnownCardSpec:
     name: str
     description: str
     priority: int
+    config_hint: str | None = None
 
 
 # Ordered so more specific keys (e.g. "clock-weather-card") match before
@@ -71,6 +73,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Area Card",
                 description="Rich area overview card with lights, climate, and sensors.",
                 priority=100,
+                config_hint='Config: {"type": "custom:area-card", "area": "<area_id>"} (uses area id from HOME ASSISTANT AREAS).',
             ),
         ),
     ),
@@ -82,6 +85,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Kiosk Satellite Card",
                 description="Assist satellite / kiosk voice and media control card.",
                 priority=100,
+                config_hint='Config: {"type": "custom:kiosk-satellite-card", "device": "<device_id>", "style": "panel"} (REQUIRED: "device" must be the Home Assistant device_id from ASSIST SATELLITE DEVICES, NOT an entity_id; optional "style": "panel" | "button").',
             ),
         ),
     ),
@@ -340,6 +344,7 @@ def _cards_from_resource_url(
                 resource_url=cleaned_url,
                 description=spec.description,
                 priority=spec.priority,
+                config_hint=spec.config_hint,
             )
             for spec in specs
         ]
@@ -439,6 +444,7 @@ def _cards_from_hacs_repo(repo: Any, *, source: str) -> list[DiscoveredCard]:
                 resource_url=resource_url,
                 description=spec.description or description_str,
                 priority=spec.priority,
+                config_hint=spec.config_hint,
             )
             for spec in specs
         ]
@@ -683,6 +689,7 @@ def _merge_and_deduplicate(cards: list[DiscoveredCard]) -> list[DiscoveredCard]:
             resource_url=primary.resource_url or secondary.resource_url,
             description=primary.description or secondary.description,
             priority=primary.priority,
+            config_hint=primary.config_hint or secondary.config_hint,
         )
 
     return sorted(by_type.values(), key=lambda c: (-c.priority, c.card_type))
@@ -717,7 +724,8 @@ def format_discovered_cards_for_prompt(cards: list[DiscoveredCard]) -> str:
     ]
     for card in cards:
         desc = f" — {card.description}" if card.description else ""
-        lines.append(f"- `{card.card_type}` ({card.name}){desc}")
+        hint = f" {card.config_hint}" if card.config_hint else ""
+        lines.append(f"- `{card.card_type}` ({card.name}){desc}{hint}")
     lines.append(
         "Prefer matching installed custom/HACS cards above over generic core Lovelace cards "
         "when they fit the user's request."
