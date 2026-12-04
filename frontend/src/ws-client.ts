@@ -1,6 +1,7 @@
 import type {
   AgentInfo,
   DashboardState,
+  FrontendCardCatalogEntry,
   GenieWsEvent,
   HassConnection,
   ListAgentsResponse,
@@ -91,5 +92,12 @@ export class GenieDashboardWsClient {
         type: "genie_dashboard/list_agents",
       });
     return result.agents ?? [];
+  }
+
+  async syncCardCatalog(cards: FrontendCardCatalogEntry[]): Promise<void> {
+    await this._connection.sendMessagePromise({
+      type: "genie_dashboard/sync_card_catalog",
+      cards,
+    });
   }
 }

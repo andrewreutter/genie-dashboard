@@ -460,3 +460,71 @@ async def test_known_cards_include_config_hints_in_prompt(tmp_path: Path) -> Non
     assert '"device": "<device_id>"' in prompt
     assert '"area": "<area_id>"' in prompt
     assert "NOT a container card" in prompt
+
+
+async def test_programmatic_frontend_catalog_and_dashboard_examples(tmp_path: Path) -> None:
+    """Discovers arbitrary custom card schemas from frontend catalog and existing dashboards."""
+    _write_storage(
+        tmp_path,
+        "lovelace.wonderwood",
+        {
+            "version": 1,
+            "data": {
+                "config": {
+                    "views": [
+                        {
+                            "title": "Home",
+                            "cards": [
+                                {
+                                    "type": "custom:frigate-events-card",
+                                    "frigate_client_id": "frigate",
+                                    "event_count": 5,
+                                    "instance_id": "ignore-me",
+                                },
+                                {
+                                    "type": "custom:temperate-card",
+                                    "entities": [{"entity": "climate.office"}],
+                                },
+                            ],
+                        }
+                    ]
+                }
+            },
+        },
+    )
+
+    hass = _make_hass(
+        tmp_path,
+        data={
+            "genie_dashboard": {
+                "frontend_card_catalog": [
+                    {
+                        "card_type": "custom:mass-player-card",
+                        "name": "Music Assistant Player Card",
+                        "description": "Music Assistant player",
+                        "stub_config": {
+                            "type": "custom:mass-player-card",
+                            "entities": ["media_player.mandoot"],
+                        },
+                        "form_keys": ["entities", "expressive"],
+                    }
+                ]
+            }
+        },
+    )
+
+    cards = await async_discover_custom_cards(hass)  # type: ignore[arg-type]
+    by_type = {c.card_type: c for c in cards}
+
+    assert "custom:mass-player-card" in by_type
+    assert "media_player.mandoot" in (by_type["custom:mass-player-card"].config_hint or "")
+    assert "Keys: entities, expressive" in (by_type["custom:mass-player-card"].config_hint or "")
+
+    assert "custom:frigate-events-card" in by_type
+    frigate_hint = by_type["custom:frigate-events-card"].config_hint or ""
+    assert "Working example from existing dashboard" in frigate_hint
+    assert '"frigate_client_id": "frigate"' in frigate_hint
+    assert "instance_id" not in frigate_hint
+
+    assert "custom:temperate-card" in by_type
+    assert '"climate.office"' in (by_type["custom:temperate-card"].config_hint or "")

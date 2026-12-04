@@ -49,6 +49,21 @@ export interface ListAgentsResponse {
   agents: AgentInfo[];
 }
 
+export interface FrontendCardCatalogEntry {
+  card_type: string;
+  name?: string;
+  description?: string;
+  stub_config?: Record<string, unknown>;
+  form_keys?: string[];
+}
+
+export interface CustomCardMeta {
+  type?: string;
+  name?: string;
+  description?: string;
+  preview?: boolean;
+}
+
 export type GenieWsErrorCode =
   | "not_found"
   | "busy"
@@ -171,5 +186,6 @@ export interface CardHelpers {
 declare global {
   interface Window {
     loadCardHelpers?: () => Promise<CardHelpers>;
+    customCards?: CustomCardMeta[];
   }
 }

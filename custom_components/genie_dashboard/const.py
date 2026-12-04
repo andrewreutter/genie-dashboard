@@ -60,6 +60,7 @@ DATA_ENTRIES = "entries"
 DATA_STATIC_REGISTERED = "static_registered"
 DATA_WS_REGISTERED = "ws_registered"
 DATA_ORCHESTRATOR = "orchestrator"
+DATA_CARD_CATALOG = "frontend_card_catalog"
 
 # WebSocket API commands
 WS_GET = "genie_dashboard/get"
@@ -69,6 +70,7 @@ WS_SUGGEST = "genie_dashboard/suggest"
 WS_UNDO = "genie_dashboard/undo"
 WS_REDO = "genie_dashboard/redo"
 WS_LIST_AGENTS = "genie_dashboard/list_agents"
+WS_SYNC_CARD_CATALOG = "genie_dashboard/sync_card_catalog"
 
 # Standard WebSocket error codes
 ERR_NOT_FOUND = "not_found"
@@ -137,5 +139,6 @@ class GenieEntryRuntime:
             "can_redo": snapshot.can_redo,
             "busy": self.is_busy if busy_override is None else busy_override,
             "last_assistant_message": snapshot.last_assistant_message,
-            "default_agent_id": cfg.get(CONF_DEFAULT_AGENT_ID),
+            "default_agent_id": getattr(snapshot, "last_agent_id", None)
+            or cfg.get(CONF_DEFAULT_AGENT_ID),
         }

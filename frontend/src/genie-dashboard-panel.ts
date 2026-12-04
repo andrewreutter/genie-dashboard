@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
+import { collectFrontendCardCatalog } from "./card-catalog";
 import "./card-error-boundary";
 import { panelStyles } from "./panel-styles";
 import type {
@@ -426,6 +427,9 @@ export class GenieDashboardPanel extends LitElement {
       client.listAgents(),
     ]);
 
+    // Refresh the live custom card catalog on every panel load (best-effort).
+    void this._syncCardCatalog(client, initVersion);
+
     if (initVersion !== this._initVersion || !this.isConnected) {
       return;
     }
@@ -471,6 +475,25 @@ export class GenieDashboardPanel extends LitElement {
         err,
         "Failed to subscribe to live dashboard updates.",
       );
+    }
+  }
+
+  private async _syncCardCatalog(
+    client: GenieDashboardWsClient,
+    initVersion: number,
+  ): Promise<void> {
+    try {
+      const catalog = await collectFrontendCardCatalog(this.hass);
+      if (
+        catalog.length === 0 ||
+        initVersion !== this._initVersion ||
+        !this.isConnected
+      ) {
+        return;
+      }
+      await client.syncCardCatalog(catalog);
+    } catch {
+      // Best-effort live schema sync; never block panel loading.
     }
   }
 

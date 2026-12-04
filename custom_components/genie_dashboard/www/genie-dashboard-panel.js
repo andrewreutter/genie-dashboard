@@ -72,6 +72,177 @@ const t=t=>(e,o)=>{ void 0!==o?o.addInitializer(()=>{customElements.define(t,e);
  * SPDX-License-Identifier: BSD-3-Clause
  */function r(r){return n({...r,state:true,attribute:false})}
 
+const MAX_CATALOG_CARDS = 100;
+const MAX_FORM_KEYS = 15;
+const MAX_STUB_JSON_CHARS = 280;
+const STUB_TIMEOUT_MS = 250;
+const EPHEMERAL_KEYS = new Set(["instance_id"]);
+function normalizeCardType(rawType) {
+    const trimmed = rawType.trim();
+    if (!trimmed) {
+        return null;
+    }
+    const tag = trimmed.toLowerCase().startsWith("custom:")
+        ? trimmed.slice(7).trim()
+        : trimmed;
+    if (!tag) {
+        return null;
+    }
+    return { tag, cardType: `custom:${tag}` };
+}
+function isPlainRecord(value) {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function compactStubConfig(rawStub, cardType) {
+    if (!isPlainRecord(rawStub)) {
+        return undefined;
+    }
+    const cleaned = { type: cardType };
+    for (const [key, val] of Object.entries(rawStub)) {
+        if (key === "type" || EPHEMERAL_KEYS.has(key)) {
+            continue;
+        }
+        cleaned[key] = val;
+    }
+    // Skip empty stubs that only contain `type` — they add no schema information.
+    if (Object.keys(cleaned).length <= 1) {
+        return undefined;
+    }
+    try {
+        const serialized = JSON.stringify(cleaned);
+        if (serialized.length <= MAX_STUB_JSON_CHARS) {
+            return JSON.parse(serialized);
+        }
+    }
+    catch {
+        return undefined;
+    }
+    // Summarize large stubs to top-level keys + shallow values so prompts stay concise.
+    const shallow = { type: cardType };
+    for (const [key, val] of Object.entries(cleaned)) {
+        if (key === "type") {
+            continue;
+        }
+        if (val === null ||
+            typeof val === "boolean" ||
+            typeof val === "number" ||
+            (typeof val === "string" && val.length <= 80)) {
+            shallow[key] = val;
+        }
+        else if (Array.isArray(val)) {
+            shallow[key] = val.length > 0 && typeof val[0] === "string" ? [val[0]] : ["..."];
+        }
+        else if (isPlainRecord(val)) {
+            shallow[key] = "{...}";
+        }
+        try {
+            if (JSON.stringify(shallow).length > MAX_STUB_JSON_CHARS) {
+                delete shallow[key];
+                break;
+            }
+        }
+        catch {
+            delete shallow[key];
+        }
+    }
+    return Object.keys(shallow).length > 1 ? shallow : undefined;
+}
+function extractFormKeys(ctor) {
+    if (typeof ctor.getConfigForm !== "function") {
+        return undefined;
+    }
+    try {
+        const form = ctor.getConfigForm();
+        if (!form || !Array.isArray(form.schema)) {
+            return undefined;
+        }
+        const keys = [];
+        for (const item of form.schema) {
+            if (item && typeof item.name === "string" && item.name.trim()) {
+                const name = item.name.trim();
+                if (!EPHEMERAL_KEYS.has(name) && !keys.includes(name)) {
+                    keys.push(name);
+                    if (keys.length >= MAX_FORM_KEYS) {
+                        break;
+                    }
+                }
+            }
+        }
+        return keys.length > 0 ? keys : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+async function resolveStubConfig(ctor, cardType, hass, entityIds = []) {
+    if (typeof ctor.getStubConfig !== "function") {
+        return undefined;
+    }
+    try {
+        const maybeResult = ctor.getStubConfig(hass, entityIds, entityIds);
+        const resolved = await Promise.race([
+            Promise.resolve(maybeResult),
+            new Promise((resolve) => setTimeout(() => resolve(undefined), STUB_TIMEOUT_MS)),
+        ]);
+        return compactStubConfig(resolved, cardType);
+    }
+    catch {
+        return undefined;
+    }
+}
+async function collectFrontendCardCatalog(hass) {
+    if (typeof window === "undefined" || !Array.isArray(window.customCards)) {
+        return [];
+    }
+    const entityIds = hass?.states ? Object.keys(hass.states) : [];
+    const seen = new Set();
+    const metas = [];
+    for (const meta of window.customCards) {
+        if (!meta || typeof meta !== "object" || typeof meta.type !== "string") {
+            continue;
+        }
+        const normalized = normalizeCardType(meta.type);
+        if (!normalized) {
+            continue;
+        }
+        const dedupKey = normalized.cardType.toLowerCase();
+        if (seen.has(dedupKey)) {
+            continue;
+        }
+        seen.add(dedupKey);
+        metas.push({ meta, ...normalized });
+        if (metas.length >= MAX_CATALOG_CARDS) {
+            break;
+        }
+    }
+    const entries = await Promise.all(metas.map(async ({ meta, tag, cardType }) => {
+        const entry = { card_type: cardType };
+        if (typeof meta.name === "string" && meta.name.trim()) {
+            entry.name = meta.name.trim();
+        }
+        if (typeof meta.description === "string" && meta.description.trim()) {
+            entry.description = meta.description.trim();
+        }
+        const ctor = typeof customElements !== "undefined"
+            ? customElements.get(tag)
+            : undefined;
+        if (ctor) {
+            const [stubConfig, formKeys] = await Promise.all([
+                resolveStubConfig(ctor, cardType, hass, entityIds),
+                Promise.resolve(extractFormKeys(ctor)),
+            ]);
+            if (stubConfig) {
+                entry.stub_config = stubConfig;
+            }
+            if (formKeys) {
+                entry.form_keys = formKeys;
+            }
+        }
+        return entry;
+    }));
+    return entries;
+}
+
 function extractErrorMessage$1(err) {
     if (err instanceof Error) {
         return err.message || err.name || "Unknown error";
@@ -1333,6 +1504,12 @@ class GenieDashboardWsClient {
         });
         return result.agents ?? [];
     }
+    async syncCardCatalog(cards) {
+        await this._connection.sendMessagePromise({
+            type: "genie_dashboard/sync_card_catalog",
+            cards,
+        });
+    }
 }
 
 const CREATE_NEW_AGENT_VALUE = "__create_new_agent__";
@@ -1636,6 +1813,8 @@ let GenieDashboardPanel = class GenieDashboardPanel extends i {
             client.get(entryId),
             client.listAgents(),
         ]);
+        // Refresh the live custom card catalog on every panel load (best-effort).
+        void this._syncCardCatalog(client, initVersion);
         if (initVersion !== this._initVersion || !this.isConnected) {
             return;
         }
@@ -1670,6 +1849,20 @@ let GenieDashboardPanel = class GenieDashboardPanel extends i {
                 return;
             }
             this._errorMessage = extractErrorMessage(err, "Failed to subscribe to live dashboard updates.");
+        }
+    }
+    async _syncCardCatalog(client, initVersion) {
+        try {
+            const catalog = await collectFrontendCardCatalog(this.hass);
+            if (catalog.length === 0 ||
+                initVersion !== this._initVersion ||
+                !this.isConnected) {
+                return;
+            }
+            await client.syncCardCatalog(catalog);
+        }
+        catch {
+            // Best-effort live schema sync; never block panel loading.
         }
     }
     _selectInitialAgent(agents, dashboardDefaultAgentId) {

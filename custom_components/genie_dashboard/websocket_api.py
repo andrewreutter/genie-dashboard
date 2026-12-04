@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from .const import (
+    DATA_CARD_CATALOG,
     DATA_ENTRIES,
     DATA_ORCHESTRATOR,
     DOMAIN,
@@ -34,6 +35,7 @@ from .const import (
     WS_REDO,
     WS_SUBSCRIBE,
     WS_SUGGEST,
+    WS_SYNC_CARD_CATALOG,
     WS_UNDO,
     GenieEntryRuntime,
 )
@@ -55,6 +57,8 @@ except ImportError:  # pragma: no cover - allows importing without HA installed
 
 BUILTIN_AGENT_ID = "conversation.home_assistant"
 BUILTIN_AGENT_NAME = "Home Assistant"
+BUILTIN_AGENT_IDS: frozenset[str] = frozenset({BUILTIN_AGENT_ID, "homeassistant"})
+AI_TASK_FEATURE_GENERATE_DATA = 1
 
 
 def _websocket_command(
@@ -132,12 +136,124 @@ def _broadcast_revision_change(
     )
 
 
-def _discover_agents(hass: Any) -> list[dict[str, Any]]:
-    """Discover available Home Assistant conversation agents."""
-    agents_by_id: dict[str, dict[str, Any]] = {}
-    default_agent_id: str | None = None
+def _get_entity_config_entry_map(hass: Any) -> tuple[dict[str, str], set[str]]:
+    """Return ``(entity_id -> config_entry_id, config_entry_ids with conversation entities)``."""
+    entity_to_entry: dict[str, str] = {}
+    conversation_entry_ids: set[str] = set()
+    try:
+        from homeassistant.helpers import entity_registry as er
 
-    # 1. Inspect Home Assistant's conversation component when available.
+        registry = er.async_get(hass)
+    except Exception:
+        registry = None
+
+    entities = getattr(registry, "entities", None)
+    if entities is None:
+        return entity_to_entry, conversation_entry_ids
+
+    entries_iter = entities.values() if isinstance(entities, dict) else entities
+    try:
+        for reg_entry in entries_iter:
+            entity_id = getattr(reg_entry, "entity_id", None)
+            config_entry_id = getattr(reg_entry, "config_entry_id", None)
+            if not isinstance(entity_id, str) or not isinstance(config_entry_id, str) or not config_entry_id:
+                continue
+            if entity_id.startswith(("conversation.", "ai_task.")):
+                entity_to_entry[entity_id] = config_entry_id
+                if entity_id.startswith("conversation.") and entity_id not in BUILTIN_AGENT_IDS:
+                    conversation_entry_ids.add(config_entry_id)
+    except Exception:
+        pass
+
+    return entity_to_entry, conversation_entry_ids
+
+
+def _get_states_for_domain(hass: Any, domain: str) -> list[Any]:
+    """Return state objects matching ``domain`` from ``hass.states``."""
+    states_registry = getattr(hass, "states", None)
+    async_all = getattr(states_registry, "async_all", None)
+    if not callable(async_all):
+        return []
+
+    raw_states: Any = []
+    try:
+        raw_states = async_all(domain)
+    except TypeError:
+        try:
+            raw_states = async_all()
+        except Exception:
+            return []
+    except Exception:
+        return []
+
+    if not raw_states:
+        return []
+
+    prefix = f"{domain}."
+    return [
+        state
+        for state in raw_states
+        if isinstance(getattr(state, "entity_id", None), str)
+        and state.entity_id.startswith(prefix)
+    ]
+
+
+def _get_preferred_pipeline_agent_id(hass: Any) -> str | None:
+    """Return the conversation engine ID of HA's preferred Assist pipeline if available."""
+    try:
+        from homeassistant.components import assist_pipeline
+
+        get_pipeline = getattr(assist_pipeline, "async_get_pipeline", None)
+        if callable(get_pipeline):
+            pipeline = get_pipeline(hass)
+            engine = getattr(pipeline, "conversation_engine", None)
+            if isinstance(engine, str) and engine:
+                return engine
+    except Exception:
+        pass
+    return None
+
+
+def _discover_agents(hass: Any) -> list[dict[str, Any]]:
+    """Discover available Home Assistant LLM agents across all mechanisms, deduplicated.
+
+    Discovery order and deduplication:
+    1. Modern ``conversation.*`` entities (excluding HA's non-LLM built-in
+       ``conversation.home_assistant`` intent parser).
+    2. Legacy ``AgentManager`` agents whose IDs are not already covered by a
+       ``conversation.*`` entity's ``config_entry_id`` (avoids listing raw
+       config entry IDs alongside their entities).
+    3. ``ai_task.*`` entities supporting ``GENERATE_DATA`` whose
+       ``config_entry_id`` is not already covered by a ``conversation.*`` entity.
+    4. Fallback to ``conversation.home_assistant`` only if no LLM agents exist.
+    """
+    agents_by_id: dict[str, dict[str, Any]] = {}
+    entity_to_entry, covered_entry_ids = _get_entity_config_entry_map(hass)
+    default_agent_id: str | None = _get_preferred_pipeline_agent_id(hass)
+
+    # 1. Modern conversation.* entities (excluding built-in non-LLM intent matcher).
+    for state in _get_states_for_domain(hass, "conversation"):
+        entity_id = state.entity_id
+        if entity_id in BUILTIN_AGENT_IDS:
+            continue
+        attrs = getattr(state, "attributes", None)
+        friendly_name = (
+            attrs.get("friendly_name")
+            if isinstance(attrs, dict)
+            else None
+        )
+        name = str(friendly_name) if friendly_name else entity_id
+        agents_by_id[entity_id] = {
+            "agent_id": entity_id,
+            "name": name,
+            "is_default": False,
+        }
+        entry_id = entity_to_entry.get(entity_id)
+        if entry_id:
+            covered_entry_ids.add(entry_id)
+
+    # 2. Legacy conversation.AgentManager agents (skip config entries already
+    #    represented by conversation.* entities and skip built-in HA intent parser).
     try:
         from homeassistant.components import conversation as ha_conversation
     except ImportError:
@@ -145,28 +261,17 @@ def _discover_agents(hass: Any) -> list[dict[str, Any]]:
 
     if ha_conversation is not None:
         try:
-            get_info = getattr(ha_conversation, "async_get_agent_info", None)
-            if callable(get_info):
-                info = get_info(hass)
-                info_id = getattr(info, "id", None)
-                info_name = getattr(info, "name", None)
-                if isinstance(info_id, str) and info_id:
-                    default_agent_id = info_id
-                    agents_by_id[info_id] = {
-                        "agent_id": info_id,
-                        "name": str(info_name) if info_name else info_id,
-                        "is_default": False,
-                    }
-        except Exception:
-            pass
-
-        try:
             get_manager = getattr(ha_conversation, "get_agent_manager", None)
             if callable(get_manager):
                 manager = get_manager(hass)
                 if manager is not None:
                     mgr_default = getattr(manager, "default_agent", None)
-                    if isinstance(mgr_default, str) and mgr_default:
+                    if (
+                        default_agent_id is None
+                        and isinstance(mgr_default, str)
+                        and mgr_default
+                        and mgr_default not in BUILTIN_AGENT_IDS
+                    ):
                         default_agent_id = mgr_default
                     get_agents = getattr(manager, "async_get_agent_info", None)
                     if callable(get_agents):
@@ -175,55 +280,53 @@ def _discover_agents(hass: Any) -> list[dict[str, Any]]:
                             for info in infos:
                                 info_id = getattr(info, "id", None)
                                 info_name = getattr(info, "name", None)
-                                if isinstance(info_id, str) and info_id:
-                                    agents_by_id.setdefault(
-                                        info_id,
-                                        {
-                                            "agent_id": info_id,
-                                            "name": str(info_name) if info_name else info_id,
-                                            "is_default": False,
-                                        },
-                                    )
+                                if not isinstance(info_id, str) or not info_id:
+                                    continue
+                                if info_id in BUILTIN_AGENT_IDS:
+                                    continue
+                                if info_id in agents_by_id or info_id in covered_entry_ids:
+                                    continue
+                                agents_by_id[info_id] = {
+                                    "agent_id": info_id,
+                                    "name": str(info_name) if info_name else info_id,
+                                    "is_default": False,
+                                }
+                                covered_entry_ids.add(info_id)
         except Exception:
             pass
 
-    # 2. Inspect conversation.* entities from hass.states.
-    states_registry = getattr(hass, "states", None)
-    async_all = getattr(states_registry, "async_all", None)
-    if callable(async_all):
-        raw_states: Any = []
-        try:
-            raw_states = async_all("conversation")
-        except TypeError:
-            try:
-                raw_states = async_all()
-            except Exception:
-                raw_states = []
-        except Exception:
-            raw_states = []
+    # 3. ai_task.* entities whose integration is not already represented by a
+    #    conversation agent.
+    for state in _get_states_for_domain(hass, "ai_task"):
+        entity_id = state.entity_id
+        if entity_id in agents_by_id:
+            continue
+        entry_id = entity_to_entry.get(entity_id)
+        if entry_id and entry_id in covered_entry_ids:
+            continue
+        attrs = getattr(state, "attributes", None)
+        supported_features = (
+            attrs.get("supported_features") if isinstance(attrs, dict) else None
+        )
+        if (
+            isinstance(supported_features, int)
+            and not isinstance(supported_features, bool)
+            and (supported_features & AI_TASK_FEATURE_GENERATE_DATA) == 0
+        ):
+            continue
+        friendly_name = (
+            attrs.get("friendly_name")
+            if isinstance(attrs, dict)
+            else None
+        )
+        name = str(friendly_name) if friendly_name else entity_id
+        agents_by_id[entity_id] = {
+            "agent_id": entity_id,
+            "name": name,
+            "is_default": False,
+        }
 
-        if raw_states is not None:
-            for state in raw_states:
-                entity_id = getattr(state, "entity_id", None)
-                if not isinstance(entity_id, str) or not entity_id.startswith("conversation."):
-                    continue
-                attrs = getattr(state, "attributes", None)
-                friendly_name = (
-                    attrs.get("friendly_name")
-                    if isinstance(attrs, dict)
-                    else None
-                )
-                name = str(friendly_name) if friendly_name else entity_id
-                if entity_id not in agents_by_id:
-                    agents_by_id[entity_id] = {
-                        "agent_id": entity_id,
-                        "name": name,
-                        "is_default": False,
-                    }
-                elif friendly_name and agents_by_id[entity_id]["name"] == entity_id:
-                    agents_by_id[entity_id]["name"] = name
-
-    # 3. Always ensure a fallback built-in agent is available if none were found.
+    # 4. Fallback to built-in Home Assistant agent only if no LLM agents exist.
     if not agents_by_id:
         agents_by_id[BUILTIN_AGENT_ID] = {
             "agent_id": BUILTIN_AGENT_ID,
@@ -233,21 +336,16 @@ def _discover_agents(hass: Any) -> list[dict[str, Any]]:
         default_agent_id = BUILTIN_AGENT_ID
 
     if default_agent_id is None or default_agent_id not in agents_by_id:
-        if BUILTIN_AGENT_ID in agents_by_id:
-            default_agent_id = BUILTIN_AGENT_ID
-        else:
-            default_agent_id = next(iter(agents_by_id))
+        default_agent_id = next(iter(agents_by_id))
 
-    result: list[dict[str, Any]] = []
-    for agent_id, agent_info in agents_by_id.items():
-        result.append(
-            {
-                "agent_id": agent_id,
-                "name": agent_info["name"],
-                "is_default": agent_id == default_agent_id,
-            }
-        )
-    return result
+    return [
+        {
+            "agent_id": agent_id,
+            "name": agent_info["name"],
+            "is_default": agent_id == default_agent_id,
+        }
+        for agent_id, agent_info in agents_by_id.items()
+    ]
 
 
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
@@ -262,6 +360,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
         ws_undo,
         ws_redo,
         ws_list_agents,
+        ws_sync_card_catalog,
     ):
         ha_websocket_api.async_register_command(hass, handler)
 
@@ -556,3 +655,46 @@ async def ws_list_agents(
     """Handle ``genie_dashboard/list_agents`` to list available conversation agents."""
     agents = _discover_agents(hass)
     connection.send_result(msg["id"], {"agents": agents})
+
+
+@_websocket_command(
+    lambda v: {
+        v.Required("type"): WS_SYNC_CARD_CATALOG,
+        v.Required("cards"): list,
+    }
+)
+@_async_response
+async def ws_sync_card_catalog(
+    hass: HomeAssistant,
+    connection: ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Store the live frontend custom card catalog refreshed on panel load."""
+    raw_cards = msg.get("cards")
+    cleaned: list[dict[str, Any]] = []
+    if isinstance(raw_cards, list):
+        for item in raw_cards[:150]:
+            if not isinstance(item, dict):
+                continue
+            card_type = item.get("card_type")
+            if not isinstance(card_type, str) or not card_type.strip():
+                continue
+            entry: dict[str, Any] = {"card_type": card_type.strip()}
+            if isinstance(item.get("name"), str) and item["name"].strip():
+                entry["name"] = item["name"].strip()[:120]
+            if isinstance(item.get("description"), str) and item["description"].strip():
+                entry["description"] = item["description"].strip()[:240]
+            if isinstance(item.get("stub_config"), dict):
+                entry["stub_config"] = item["stub_config"]
+            if isinstance(item.get("form_keys"), list):
+                keys = [
+                    k.strip()
+                    for k in item["form_keys"][:15]
+                    if isinstance(k, str) and k.strip()
+                ]
+                if keys:
+                    entry["form_keys"] = keys
+            cleaned.append(entry)
+
+    hass.data.setdefault(DOMAIN, {})[DATA_CARD_CATALOG] = cleaned
+    connection.send_result(msg["id"], {"count": len(cleaned)})

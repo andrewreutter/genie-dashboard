@@ -23,6 +23,8 @@ import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from .const import DATA_CARD_CATALOG, DOMAIN
+
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
@@ -30,9 +32,13 @@ SOURCE_HASS_LOVELACE = "hass.data.lovelace"
 SOURCE_STORAGE_LOVELACE = ".storage/lovelace_resources"
 SOURCE_HASS_HACS = "hass.data.hacs"
 SOURCE_STORAGE_HACS = ".storage/hacs.repositories"
+SOURCE_FRONTEND_CATALOG = "frontend.customCards"
+SOURCE_STORAGE_DASHBOARDS = ".storage/lovelace*"
 
 _HACS_CARD_CATEGORIES: frozenset[str] = frozenset({"plugin", "lovelace"})
 _DEFAULT_GENERIC_PRIORITY = 50
+_MAX_EXAMPLE_JSON_CHARS = 280
+_EPHEMERAL_EXAMPLE_KEYS: frozenset[str] = frozenset({"instance_id", "grid_options", "card_mod"})
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]+")
 _MULTI_HYPHEN_RE = re.compile(r"-{2,}")
@@ -679,6 +685,247 @@ async def _discover_from_storage_hacs(hass: HomeAssistant) -> list[DiscoveredCar
     return discovered
 
 
+def _compact_example_config(raw: dict[str, Any], card_type: str) -> str | None:
+    """Serialize a compact, single-line JSON example config for a custom card."""
+    cleaned: dict[str, Any] = {"type": card_type}
+    for key, val in raw.items():
+        if key == "type" or key in _EPHEMERAL_EXAMPLE_KEYS:
+            continue
+        cleaned[key] = val
+
+    if len(cleaned) <= 1:
+        return None
+
+    try:
+        serialized = json.dumps(cleaned, ensure_ascii=False, separators=(", ", ": "))
+        if len(serialized) <= _MAX_EXAMPLE_JSON_CHARS:
+            return serialized
+    except (TypeError, ValueError):
+        return None
+
+    shallow: dict[str, Any] = {"type": card_type}
+    for key, val in cleaned.items():
+        if key == "type":
+            continue
+        if val is None or isinstance(val, (bool, int, float)) or (
+            isinstance(val, str) and len(val) <= 80
+        ):
+            shallow[key] = val
+        elif isinstance(val, list):
+            shallow[key] = [val[0]] if val and isinstance(val[0], str) else ["..."]
+        elif isinstance(val, dict):
+            shallow[key] = "{...}"
+        try:
+            if len(json.dumps(shallow, ensure_ascii=False, separators=(", ", ": "))) > _MAX_EXAMPLE_JSON_CHARS:
+                shallow.pop(key, None)
+                break
+        except (TypeError, ValueError):
+            shallow.pop(key, None)
+
+    if len(shallow) <= 1:
+        return None
+    return json.dumps(shallow, ensure_ascii=False, separators=(", ", ": "))
+
+
+def _format_frontend_hint(
+    stub_config: dict[str, Any] | None,
+    form_keys: list[str] | None,
+    card_type: str,
+) -> str | None:
+    """Build a concise config hint from live frontend ``getStubConfig`` / ``getConfigForm``."""
+    parts: list[str] = []
+    if isinstance(stub_config, dict):
+        example = _compact_example_config(stub_config, card_type)
+        if example:
+            parts.append(f"Example: {example}")
+    if isinstance(form_keys, list):
+        keys = [k.strip() for k in form_keys if isinstance(k, str) and k.strip()]
+        if keys:
+            parts.append(f"Keys: {', '.join(keys)}")
+    if not parts:
+        return None
+    return "Config: " + "; ".join(parts) + "."
+
+
+def _discover_from_frontend_catalog(hass: HomeAssistant) -> list[DiscoveredCard]:
+    """Discover custom cards and live schemas synced from ``window.customCards``."""
+    data = getattr(hass, "data", None)
+    if not isinstance(data, dict):
+        return []
+
+    domain_data = data.get(DOMAIN)
+    if not isinstance(domain_data, dict):
+        return []
+
+    raw_catalog = domain_data.get(DATA_CARD_CATALOG)
+    if not isinstance(raw_catalog, list):
+        return []
+
+    discovered: list[DiscoveredCard] = []
+    for item in raw_catalog:
+        if not isinstance(item, dict):
+            continue
+        raw_type = item.get("card_type")
+        if not isinstance(raw_type, str) or not raw_type.strip():
+            continue
+        card_type = raw_type.strip()
+        if not card_type.lower().startswith("custom:"):
+            card_type = f"custom:{card_type}"
+        slug = card_type[7:]
+
+        name = item.get("name")
+        name_str = name.strip() if isinstance(name, str) and name.strip() else _slug_to_display_name(slug)
+
+        desc = item.get("description")
+        desc_str = desc.strip() if isinstance(desc, str) and desc.strip() else None
+
+        live_hint = _format_frontend_hint(
+            item.get("stub_config") if isinstance(item.get("stub_config"), dict) else None,
+            item.get("form_keys") if isinstance(item.get("form_keys"), list) else None,
+            card_type,
+        )
+
+        # Preserve priority from known mappings when applicable (e.g. area-card, kiosk-satellite-card),
+        # while always keeping the live frontend schema hint when available.
+        priority = _DEFAULT_GENERIC_PRIORITY
+        matched_specs = _match_known_specs([slug, card_type])
+        if matched_specs is not None:
+            for spec in matched_specs:
+                if spec.card_type.lower() == card_type.lower():
+                    priority = spec.priority
+                    if not desc_str:
+                        desc_str = spec.description
+                    break
+
+        discovered.append(
+            DiscoveredCard(
+                card_type=card_type,
+                name=name_str,
+                source=SOURCE_FRONTEND_CATALOG,
+                resource_url=None,
+                description=desc_str,
+                priority=priority,
+                config_hint=live_hint,
+            )
+        )
+
+    return discovered
+
+
+def _read_dashboard_card_examples(storage_dir: Path) -> dict[str, dict[str, Any]]:
+    """Synchronously scan ``.storage/lovelace*`` dashboards for working ``custom:*`` card configs."""
+    if not storage_dir.is_dir():
+        return {}
+
+    examples: dict[str, dict[str, Any]] = {}
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            card_type = node.get("type")
+            if isinstance(card_type, str) and card_type.strip().lower().startswith("custom:"):
+                norm_type = card_type.strip()
+                key = norm_type.lower()
+                if key not in examples and len(node) > 1:
+                    examples[key] = dict(node)
+            for child_key in ("config", "views", "sections", "cards", "elements", "card"):
+                if child_key in node:
+                    _walk(node[child_key])
+        elif isinstance(node, list):
+            for child in node:
+                _walk(child)
+
+    try:
+        candidates = sorted(storage_dir.glob("lovelace*"))
+    except OSError:
+        return {}
+
+    for path in candidates:
+        name = path.name
+        if (
+            not path.is_file()
+            or name in ("lovelace_resources", "lovelace_dashboards")
+            or name.startswith("lovelace_strategy")
+        ):
+            continue
+        payload = _read_json_file(path)
+        if isinstance(payload, dict):
+            _walk(payload.get("data", payload))
+
+    return examples
+
+
+async def _discover_from_storage_dashboards(hass: HomeAssistant) -> list[DiscoveredCard]:
+    """Extract working ``custom:*`` card examples from existing ``.storage/lovelace*`` dashboards."""
+    config = getattr(hass, "config", None)
+    path_fn = getattr(config, "path", None)
+    if not callable(path_fn):
+        return []
+
+    try:
+        raw_dir = path_fn(".storage")
+    except Exception:
+        return []
+
+    if not isinstance(raw_dir, (str, Path)):
+        return []
+
+    storage_dir = Path(raw_dir)
+    examples: dict[str, dict[str, Any]]
+    executor = getattr(hass, "async_add_executor_job", None)
+    if callable(executor):
+        try:
+            maybe_awaitable = executor(_read_dashboard_card_examples, storage_dir)
+            examples = await maybe_awaitable if inspect.isawaitable(maybe_awaitable) else maybe_awaitable
+        except Exception:
+            examples = _read_dashboard_card_examples(storage_dir)
+    else:
+        examples = _read_dashboard_card_examples(storage_dir)
+
+    discovered: list[DiscoveredCard] = []
+    for raw_card in examples.values():
+        raw_type = str(raw_card.get("type", "")).strip()
+        if not raw_type.lower().startswith("custom:"):
+            continue
+        example_json = _compact_example_config(raw_card, raw_type)
+        if not example_json:
+            continue
+        slug = raw_type[7:]
+        discovered.append(
+            DiscoveredCard(
+                card_type=raw_type,
+                name=_slug_to_display_name(slug),
+                source=SOURCE_STORAGE_DASHBOARDS,
+                resource_url=None,
+                description=None,
+                priority=_DEFAULT_GENERIC_PRIORITY - 1,
+                config_hint=f"Working example from existing dashboard: {example_json}.",
+            )
+        )
+    return discovered
+
+
+def _pick_best_config_hint(primary: DiscoveredCard, secondary: DiscoveredCard) -> str | None:
+    """Prefer live frontend schema hints, then known/explicit hints, then dashboard examples."""
+    if not primary.config_hint:
+        return secondary.config_hint
+    if not secondary.config_hint:
+        return primary.config_hint
+
+    # If one is a live frontend schema and the other is a known fallback hint,
+    # keep the known hint if it contains explicit guardrails (e.g. REQUIRED / NEVER)
+    # and otherwise prefer the live frontend schema.
+    if primary.source == SOURCE_FRONTEND_CATALOG and secondary.source != SOURCE_FRONTEND_CATALOG:
+        if "REQUIRED:" in secondary.config_hint or "NEVER" in secondary.config_hint:
+            return secondary.config_hint
+        return primary.config_hint
+    if secondary.source == SOURCE_FRONTEND_CATALOG and primary.source != SOURCE_FRONTEND_CATALOG:
+        if "REQUIRED:" in primary.config_hint or "NEVER" in primary.config_hint:
+            return primary.config_hint
+        return secondary.config_hint
+
+    return primary.config_hint
+
+
 def _merge_and_deduplicate(cards: list[DiscoveredCard]) -> list[DiscoveredCard]:
     """Deduplicate by ``card_type`` (keeping highest priority & merging metadata) and sort."""
     by_type: dict[str, DiscoveredCard] = {}
@@ -704,7 +951,7 @@ def _merge_and_deduplicate(cards: list[DiscoveredCard]) -> list[DiscoveredCard]:
             resource_url=primary.resource_url or secondary.resource_url,
             description=primary.description or secondary.description,
             priority=primary.priority,
-            config_hint=primary.config_hint or secondary.config_hint,
+            config_hint=_pick_best_config_hint(primary, secondary),
         )
 
     return sorted(by_type.values(), key=lambda c: (-c.priority, c.card_type))
@@ -713,15 +960,18 @@ def _merge_and_deduplicate(cards: list[DiscoveredCard]) -> list[DiscoveredCard]:
 async def async_discover_custom_cards(hass: HomeAssistant) -> list[DiscoveredCard]:
     """Discover installed custom and HACS Lovelace cards in Home Assistant.
 
-    Reads ``hass.data["lovelace"]``, ``.storage/lovelace_resources``,
-    ``hass.data["hacs"]``, and ``.storage/hacs.repositories``, returning a
-    deduplicated, priority-sorted list of ``DiscoveredCard`` entries.
+    Combines live frontend ``window.customCards`` introspection (refreshed on
+    every panel load), working examples from ``.storage/lovelace*`` dashboards,
+    ``hass.data["lovelace"]``, ``.storage/lovelace_resources``,
+    ``hass.data["hacs"]``, and ``.storage/hacs.repositories``.
     """
     discovered: list[DiscoveredCard] = []
+    discovered.extend(_discover_from_frontend_catalog(hass))
     discovered.extend(await _discover_from_hass_lovelace(hass))
     discovered.extend(await _discover_from_storage_lovelace(hass))
     discovered.extend(await _discover_from_hass_hacs(hass))
     discovered.extend(await _discover_from_storage_hacs(hass))
+    discovered.extend(await _discover_from_storage_dashboards(hass))
     return _merge_and_deduplicate(discovered)
 
 

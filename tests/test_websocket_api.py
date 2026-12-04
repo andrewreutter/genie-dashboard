@@ -761,6 +761,7 @@ async def test_ws_undo_redo_not_found_and_busy(mock_hass: MagicMock) -> None:
 
 
 async def test_ws_list_agents_from_hass_states(mock_hass: MagicMock) -> None:
+    """When real LLM conversation entities exist, exclude built-in non-LLM HA agent."""
     mock_hass.states.async_all.return_value = [
         SimpleNamespace(
             entity_id="light.living_room",
@@ -792,12 +793,145 @@ async def test_ws_list_agents_from_hass_states(mock_hass: MagicMock) -> None:
                     {
                         "agent_id": "conversation.openai",
                         "name": "OpenAI Assistant",
+                        "is_default": True,
+                    },
+                ]
+            },
+        )
+    ]
+
+
+async def test_ws_list_agents_deduplicates_agent_manager_and_ai_task(
+    mock_hass: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deduplicate config-entry AgentManager IDs and ai_task entities sharing a config entry."""
+    states = [
+        SimpleNamespace(
+            entity_id="conversation.home_assistant",
+            attributes={"friendly_name": "Home Assistant"},
+        ),
+        SimpleNamespace(
+            entity_id="conversation.jev",
+            attributes={"friendly_name": "Jev"},
+        ),
+        SimpleNamespace(
+            entity_id="conversation.ollama_conversation",
+            attributes={"friendly_name": "Ollama Conversation"},
+        ),
+        SimpleNamespace(
+            entity_id="conversation.qwen",
+            attributes={"friendly_name": "Qwen"},
+        ),
+        SimpleNamespace(
+            entity_id="conversation.google_ai_conversation",
+            attributes={"friendly_name": "Google AI Conversation"},
+        ),
+        SimpleNamespace(
+            entity_id="ai_task.jev",
+            attributes={"friendly_name": "Jev", "supported_features": 11},
+        ),
+        SimpleNamespace(
+            entity_id="ai_task.google_ai_task",
+            attributes={"friendly_name": "Google AI Task", "supported_features": 7},
+        ),
+        SimpleNamespace(
+            entity_id="ai_task.anthropic_only",
+            attributes={"friendly_name": "Claude AI Task", "supported_features": 1},
+        ),
+        SimpleNamespace(
+            entity_id="ai_task.image_only",
+            attributes={"friendly_name": "Image Generator", "supported_features": 4},
+        ),
+    ]
+    mock_hass.states.async_all.side_effect = lambda domain=None: (
+        [s for s in states if s.entity_id.startswith(f"{domain}.")]
+        if domain
+        else states
+    )
+
+    monkeypatch.setattr(
+        websocket_api,
+        "_get_entity_config_entry_map",
+        lambda _hass: (
+            {
+                "conversation.jev": "entry_jev",
+                "conversation.ollama_conversation": "entry_ollama",
+                "conversation.qwen": "entry_ollama",
+                "conversation.google_ai_conversation": "entry_google",
+                "ai_task.jev": "entry_jev",
+                "ai_task.google_ai_task": "entry_google",
+                "ai_task.anthropic_only": "entry_anthropic",
+                "ai_task.image_only": "entry_image",
+            },
+            {"entry_jev", "entry_ollama", "entry_google"},
+        ),
+    )
+    monkeypatch.setattr(
+        websocket_api,
+        "_get_preferred_pipeline_agent_id",
+        lambda _hass: "conversation.jev",
+    )
+
+    fake_manager = SimpleNamespace(
+        default_agent="conversation.home_assistant",
+        async_get_agent_info=lambda: [
+            SimpleNamespace(id="entry_jev", name="Jev"),
+            SimpleNamespace(id="entry_ollama", name="http://host.docker.internal:11434"),
+            SimpleNamespace(id="entry_google", name="Google Generative AI"),
+            SimpleNamespace(id="homeassistant", name="Home Assistant"),
+            SimpleNamespace(id="entry_legacy_custom", name="Legacy Custom LLM"),
+        ],
+    )
+    fake_conversation_mod = SimpleNamespace(get_agent_manager=lambda _hass: fake_manager)
+    import sys
+
+    monkeypatch.setitem(sys.modules, "homeassistant.components.conversation", fake_conversation_mod)
+    fake_components = SimpleNamespace(conversation=fake_conversation_mod)
+    monkeypatch.setitem(sys.modules, "homeassistant.components", fake_components)
+
+    conn = FakeConnection()
+    await websocket_api.ws_list_agents(
+        mock_hass,
+        conn,
+        {"id": 83, "type": WS_LIST_AGENTS},
+    )
+
+    assert conn.errors == []
+    assert conn.results == [
+        (
+            83,
+            {
+                "agents": [
+                    {
+                        "agent_id": "conversation.jev",
+                        "name": "Jev",
+                        "is_default": True,
+                    },
+                    {
+                        "agent_id": "conversation.ollama_conversation",
+                        "name": "Ollama Conversation",
                         "is_default": False,
                     },
                     {
-                        "agent_id": "conversation.home_assistant",
-                        "name": "Home Assistant",
-                        "is_default": True,
+                        "agent_id": "conversation.qwen",
+                        "name": "Qwen",
+                        "is_default": False,
+                    },
+                    {
+                        "agent_id": "conversation.google_ai_conversation",
+                        "name": "Google AI Conversation",
+                        "is_default": False,
+                    },
+                    {
+                        "agent_id": "entry_legacy_custom",
+                        "name": "Legacy Custom LLM",
+                        "is_default": False,
+                    },
+                    {
+                        "agent_id": "ai_task.anthropic_only",
+                        "name": "Claude AI Task",
+                        "is_default": False,
                     },
                 ]
             },
@@ -888,7 +1022,7 @@ def test_async_register_websocket_commands_registers_all_seven(
 
     websocket_api.async_register_websocket_commands(mock_hass)
 
-    assert fake_ha_ws.async_register_command.call_count == 7
+    assert fake_ha_ws.async_register_command.call_count == 8
     registered_handlers = [
         call.args[1] for call in fake_ha_ws.async_register_command.call_args_list
     ]
@@ -900,6 +1034,43 @@ def test_async_register_websocket_commands_registers_all_seven(
         websocket_api.ws_undo,
         websocket_api.ws_redo,
         websocket_api.ws_list_agents,
+        websocket_api.ws_sync_card_catalog,
+    ]
+
+
+async def test_ws_sync_card_catalog_stores_cleaned_entries(mock_hass: MagicMock) -> None:
+    conn = FakeConnection()
+    await websocket_api.ws_sync_card_catalog(
+        mock_hass,
+        conn,
+        {
+            "id": 99,
+            "type": "genie_dashboard/sync_card_catalog",
+            "cards": [
+                {
+                    "card_type": "custom:color-fx-card",
+                    "name": "Color FX",
+                    "description": "Toggle Color FX",
+                    "stub_config": {"type": "custom:color-fx-card", "entity": "switch.fx"},
+                    "form_keys": ["entity", "  "],
+                },
+                {"card_type": ""},
+                "not-a-dict",
+            ],
+        },
+    )
+
+    assert conn.errors == []
+    assert conn.results == [(99, {"count": 1})]
+    stored = mock_hass.data[DOMAIN]["frontend_card_catalog"]
+    assert stored == [
+        {
+            "card_type": "custom:color-fx-card",
+            "name": "Color FX",
+            "description": "Toggle Color FX",
+            "stub_config": {"type": "custom:color-fx-card", "entity": "switch.fx"},
+            "form_keys": ["entity"],
+        }
     ]
 
 
