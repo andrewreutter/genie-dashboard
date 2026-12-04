@@ -608,13 +608,54 @@ class GenieAgentOrchestrator:
             "discovered_cards_prompt": discovered_cards_prompt,
         }
 
+    async def _async_call_ai_task(
+        self,
+        prompt_text: str,
+        *,
+        entity_id: str,
+    ) -> str:
+        """Invoke a Home Assistant ``ai_task.generate_data`` entity and return its text."""
+        services = getattr(self.hass, "services", None)
+        async_call = getattr(services, "async_call", None)
+        if not callable(async_call):
+            raise AgentExecutionError("Home Assistant AI task service is unavailable.")
+
+        try:
+            result = async_call(
+                "ai_task",
+                "generate_data",
+                {
+                    "entity_id": entity_id,
+                    "task_name": "Genie Dashboard",
+                    "instructions": prompt_text,
+                },
+                blocking=True,
+                return_response=True,
+            )
+            if inspect.isawaitable(result):
+                result = await result
+        except GenieAgentError:
+            raise
+        except Exception as exc:
+            raise AgentExecutionError(f"AI task agent failed: {exc}") from exc
+
+        data = result.get("data") if isinstance(result, dict) else getattr(result, "data", None)
+        if isinstance(data, str) and data.strip():
+            return data.strip()
+        if isinstance(data, (dict, list)):
+            return json.dumps(data, ensure_ascii=False)
+        raise AgentExecutionError("AI task agent returned an empty response.")
+
     async def async_call_agent(
         self,
         prompt_text: str,
         *,
         agent_id: str | None = None,
     ) -> str:
-        """Invoke a Home Assistant conversation agent and return its plain speech text."""
+        """Invoke a Home Assistant conversation or AI task agent and return its plain text."""
+        if isinstance(agent_id, str) and agent_id.startswith("ai_task."):
+            return await self._async_call_ai_task(prompt_text, entity_id=agent_id)
+
         async_converse: Any = None
         ha_context_cls: Any = None
         try:
@@ -947,8 +988,11 @@ class GenieAgentOrchestrator:
         """Run a user prompt to create, modify, or query a Genie Dashboard."""
         runtime = self._get_runtime(entry_id)
         emit = emit_event if emit_event is not None else runtime.broadcast
-        effective_agent_id = agent_id or get_entry_config(runtime.entry).get(
-            CONF_DEFAULT_AGENT_ID
+        snapshot_before = runtime.store.get_snapshot()
+        effective_agent_id = (
+            agent_id
+            or getattr(snapshot_before, "last_agent_id", None)
+            or get_entry_config(runtime.entry).get(CONF_DEFAULT_AGENT_ID)
         )
 
         emit(
@@ -1076,6 +1120,10 @@ class GenieAgentOrchestrator:
                     }
                 )
 
+        else:
+            if effective_agent_id and hasattr(runtime.store, "async_set_last_agent_id"):
+                await runtime.store.async_set_last_agent_id(effective_agent_id)
+
         final_state = runtime.build_dashboard_state(busy_override=False)
         emit(
             {
@@ -1103,8 +1151,11 @@ class GenieAgentOrchestrator:
     ) -> str:
         """Generate a single contextual prompt suggestion for the target dashboard."""
         runtime = self._get_runtime(entry_id)
-        effective_agent_id = agent_id or get_entry_config(runtime.entry).get(
-            CONF_DEFAULT_AGENT_ID
+        snapshot_before = runtime.store.get_snapshot()
+        effective_agent_id = (
+            agent_id
+            or getattr(snapshot_before, "last_agent_id", None)
+            or get_entry_config(runtime.entry).get(CONF_DEFAULT_AGENT_ID)
         )
 
         context = await self.async_gather_context(entry_id)
@@ -1112,4 +1163,6 @@ class GenieAgentOrchestrator:
         raw_response = await self.async_call_agent(
             suggest_prompt, agent_id=effective_agent_id
         )
+        if effective_agent_id and hasattr(runtime.store, "async_set_last_agent_id"):
+            await runtime.store.async_set_last_agent_id(effective_agent_id)
         return _extract_suggestion_text(raw_response)

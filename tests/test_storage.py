@@ -412,3 +412,54 @@ async def test_fallback_json_file_persistence(tmp_path: Any) -> None:
     assert loaded.current_index == 0
     assert loaded.cards == [{"type": "entities", "entities": ["light.kitchen"]}]
     assert loaded.last_assistant_message == "Added kitchen lights."
+
+
+@pytest.mark.asyncio
+async def test_last_agent_id_persistence_and_undo_survival(mock_hass: Any) -> None:
+    """last_agent_id persists across saves, survives undo to empty, and falls back to revision history."""
+    backend = InMemoryStore()
+    store = DashboardStore(mock_hass, "entry_agent", store=backend)
+
+    # Pushing a revision records last_agent_id
+    state = await store.async_push_revision(
+        [{"type": "entities", "entities": ["light.kitchen"]}],
+        {"type": "masonry"},
+        prompt="Show kitchen",
+        agent_id="conversation.google_ai_conversation",
+        assistant_message="Done.",
+    )
+    assert state.last_agent_id == "conversation.google_ai_conversation"
+    assert backend.data is not None
+    assert backend.data["last_agent_id"] == "conversation.google_ai_conversation"
+
+    # Undo to empty state preserves last_agent_id
+    undone = await store.async_undo()
+    assert undone.current_index == -1
+    assert undone.last_agent_id == "conversation.google_ai_conversation"
+
+    # Non-mutating update via async_set_last_agent_id persists new agent
+    updated = await store.async_set_last_agent_id("conversation.qwen")
+    assert updated.last_agent_id == "conversation.qwen"
+
+    # Reloading from storage restores last_agent_id
+    reloaded_store = DashboardStore(mock_hass, "entry_agent", store=backend)
+    reloaded = await reloaded_store.async_load()
+    assert reloaded.last_agent_id == "conversation.qwen"
+
+    # Legacy storage without top-level last_agent_id falls back to latest revision's agent_id
+    legacy_backend = InMemoryStore(
+        {
+            "entry_id": "entry_legacy",
+            "current_index": 0,
+            "revisions": [
+                DashboardRevision(
+                    cards=[],
+                    agent_id="conversation.jev",
+                    assistant_message="Hi",
+                ).to_dict()
+            ],
+        }
+    )
+    legacy_store = DashboardStore(mock_hass, "entry_legacy", store=legacy_backend)
+    legacy_state = await legacy_store.async_load()
+    assert legacy_state.last_agent_id == "conversation.jev"

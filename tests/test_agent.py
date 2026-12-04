@@ -692,8 +692,8 @@ class TestAsyncRunPrompt:
         first_data = hass.services.async_call.call_args.args[2]
         assert first_data["agent_id"] == "conversation.openai_default"
 
-        # Explicit agent_id overrides default_agent_id.
-        await orchestrator.async_run_prompt(
+        # Explicit agent_id overrides default_agent_id and is remembered for subsequent calls.
+        result = await orchestrator.async_run_prompt(
             "entry-1",
             "Status?",
             agent_id="conversation.claude_override",
@@ -701,6 +701,38 @@ class TestAsyncRunPrompt:
         )
         second_data = hass.services.async_call.call_args.args[2]
         assert second_data["agent_id"] == "conversation.claude_override"
+        assert result.state["default_agent_id"] == "conversation.claude_override"
+
+        # Subsequent call without explicit agent_id defaults to the last used agent.
+        await orchestrator.async_run_prompt(
+            "entry-1",
+            "Another question?",
+            emit_event=lambda _: None,
+        )
+        third_data = hass.services.async_call.call_args.args[2]
+        assert third_data["agent_id"] == "conversation.claude_override"
+
+    async def test_ai_task_agent_invokes_generate_data_service(self) -> None:
+        agent_json = json.dumps({"assistant_message": "Answered via AI task.", "operations": []})
+        hass, _runtime, _store = _setup_hass_with_entry(
+            agent_response={"data": agent_json},
+        )
+        orchestrator = GenieAgentOrchestrator(hass)
+
+        result = await orchestrator.async_run_prompt(
+            "entry-1",
+            "Summarize",
+            agent_id="ai_task.anthropic_only",
+            emit_event=lambda _: None,
+        )
+
+        assert result.assistant_message == "Answered via AI task."
+        assert result.state["default_agent_id"] == "ai_task.anthropic_only"
+        domain, service, service_data = hass.services.async_call.call_args.args[:3]
+        assert domain == "ai_task"
+        assert service == "generate_data"
+        assert service_data["entity_id"] == "ai_task.anthropic_only"
+        assert "Summarize" in service_data["instructions"]
 
     async def test_default_emit_broadcasts_to_runtime_subscribers(self) -> None:
         agent_json = json.dumps({"assistant_message": "Hi!", "operations": []})

@@ -172,6 +172,7 @@ class DashboardState:
     revisions: list[DashboardRevision] = field(default_factory=list)
     can_undo: bool = False
     can_redo: bool = False
+    last_agent_id: str | None = None
 
     @property
     def active_revision(self) -> DashboardRevision | None:
@@ -207,11 +208,14 @@ class DashboardState:
 
     def to_storage_dict(self) -> dict[str, Any]:
         """Return the Version 1 persistent storage dictionary."""
-        return {
+        payload: dict[str, Any] = {
             "entry_id": self.entry_id,
             "current_index": self.current_index,
             "revisions": [rev.to_dict() for rev in self.revisions],
         }
+        if self.last_agent_id is not None:
+            payload["last_agent_id"] = self.last_agent_id
+        return payload
 
 
 class DashboardStore:
@@ -234,6 +238,7 @@ class DashboardStore:
         self._store = store if store is not None else _create_store(hass, entry_id)
         self._revisions: list[DashboardRevision] = []
         self._current_index: int = -1
+        self._last_agent_id: str | None = None
         self._loaded: bool = False
 
     async def async_load(self) -> DashboardState:
@@ -242,6 +247,7 @@ class DashboardStore:
         if not isinstance(data, dict):
             self._revisions = []
             self._current_index = -1
+            self._last_agent_id = None
             self._loaded = True
             return self.get_snapshot()
 
@@ -266,8 +272,21 @@ class DashboardStore:
         else:
             current_index = max(-1, min(raw_index, len(revisions) - 1))
 
+        raw_last_agent = data.get("last_agent_id")
+        last_agent_id: str | None = (
+            raw_last_agent.strip()
+            if isinstance(raw_last_agent, str) and raw_last_agent.strip()
+            else None
+        )
+        if last_agent_id is None:
+            for rev in reversed(revisions):
+                if isinstance(rev.agent_id, str) and rev.agent_id.strip():
+                    last_agent_id = rev.agent_id.strip()
+                    break
+
         self._revisions = revisions
         self._current_index = current_index
+        self._last_agent_id = last_agent_id
         self._loaded = True
         return self.get_snapshot()
 
@@ -290,7 +309,26 @@ class DashboardStore:
             revisions=revisions_copy,
             can_undo=self._current_index >= 0,
             can_redo=self._current_index < len(self._revisions) - 1,
+            last_agent_id=self._last_agent_id,
         )
+
+    def set_last_agent_id(self, agent_id: str | None) -> bool:
+        """Update the remembered last-used agent ID. Returns True if changed."""
+        normalized = (
+            agent_id.strip()
+            if isinstance(agent_id, str) and agent_id.strip()
+            else None
+        )
+        if normalized is None or normalized == self._last_agent_id:
+            return False
+        self._last_agent_id = normalized
+        return True
+
+    async def async_set_last_agent_id(self, agent_id: str | None) -> DashboardState:
+        """Remember the last-used agent ID and persist if it changed."""
+        if self.set_last_agent_id(agent_id):
+            await self.async_save()
+        return self.get_snapshot()
 
     def push_revision(self, revision: DashboardRevision) -> DashboardState:
         """Append a new revision, truncating any redo branch and capping history."""
@@ -303,6 +341,8 @@ class DashboardStore:
             self._revisions = self._revisions[-MAX_REVISIONS:]
 
         self._current_index = len(self._revisions) - 1
+        if isinstance(revision.agent_id, str) and revision.agent_id.strip():
+            self._last_agent_id = revision.agent_id.strip()
         return self.get_snapshot()
 
     async def async_push_revision(
