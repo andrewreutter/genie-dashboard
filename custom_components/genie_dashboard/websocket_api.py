@@ -151,7 +151,7 @@ def _get_entity_config_entry_map(hass: Any) -> tuple[dict[str, str], set[str]]:
     if entities is None:
         return entity_to_entry, conversation_entry_ids
 
-    entries_iter = entities.values() if isinstance(entities, dict) else entities
+    entries_iter = entities.values() if callable(getattr(entities, "values", None)) else entities
     try:
         for reg_entry in entries_iter:
             entity_id = getattr(reg_entry, "entity_id", None)

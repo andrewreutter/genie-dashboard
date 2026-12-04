@@ -1008,6 +1008,57 @@ async def test_ws_list_agents_marks_first_default_without_builtin(
     ]
 
 
+def test_get_entity_config_entry_map_handles_mapping_subclass(
+    mock_hass: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HA's EntityRegistry.entities is a Mapping subclass, not a plain dict."""
+    from collections.abc import Mapping
+    import sys
+
+    class FakeEntityRegistryItems(Mapping[str, Any]):
+        def __init__(self, items: dict[str, Any]) -> None:
+            self._items = items
+
+        def __getitem__(self, key: str) -> Any:
+            return self._items[key]
+
+        def __iter__(self) -> Any:
+            return iter(self._items)
+
+        def __len__(self) -> int:
+            return len(self._items)
+
+    fake_registry = SimpleNamespace(
+        entities=FakeEntityRegistryItems(
+            {
+                "conversation.jev": SimpleNamespace(
+                    entity_id="conversation.jev",
+                    config_entry_id="entry_jev",
+                ),
+                "ai_task.jev": SimpleNamespace(
+                    entity_id="ai_task.jev",
+                    config_entry_id="entry_jev",
+                ),
+            }
+        )
+    )
+    fake_er = SimpleNamespace(async_get=lambda _hass: fake_registry)
+    monkeypatch.setitem(sys.modules, "homeassistant.helpers.entity_registry", fake_er)
+    monkeypatch.setitem(
+        sys.modules,
+        "homeassistant.helpers",
+        SimpleNamespace(entity_registry=fake_er),
+    )
+
+    entity_to_entry, conv_entries = websocket_api._get_entity_config_entry_map(mock_hass)
+    assert entity_to_entry == {
+        "conversation.jev": "entry_jev",
+        "ai_task.jev": "entry_jev",
+    }
+    assert conv_entries == {"entry_jev"}
+
+
 # ---------------------------------------------------------------------------
 # async_register_websocket_commands
 # ---------------------------------------------------------------------------
