@@ -97,30 +97,35 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Mushroom Entity Card",
                 description="Clean modern Mushroom card for general entities.",
                 priority=85,
+                config_hint='Config: {"type": "custom:mushroom-entity-card", "entity": "<entity_id>", "name": "Optional Label"}.',
             ),
             _KnownCardSpec(
                 card_type="custom:mushroom-light-card",
                 name="Mushroom Light Card",
                 description="Modern Mushroom light control card with brightness and color controls.",
                 priority=85,
+                config_hint='Config: {"type": "custom:mushroom-light-card", "entity": "light.<id>", "show_brightness_control": true, "show_color_temp_control": true}.',
             ),
             _KnownCardSpec(
                 card_type="custom:mushroom-climate-card",
                 name="Mushroom Climate Card",
                 description="Modern Mushroom thermostat and HVAC climate control card.",
                 priority=85,
+                config_hint='Config: {"type": "custom:mushroom-climate-card", "entity": "climate.<id>", "show_temperature_control": true}.',
             ),
             _KnownCardSpec(
                 card_type="custom:mushroom-media-player-card",
                 name="Mushroom Media Player Card",
                 description="Modern Mushroom media player playback and volume card.",
                 priority=85,
+                config_hint='Config: {"type": "custom:mushroom-media-player-card", "entity": "media_player.<id>", "use_media_info": true, "media_controls": ["play_pause_stop", "previous", "next"], "volume_controls": ["volume_buttons"]}.',
             ),
             _KnownCardSpec(
                 card_type="custom:mushroom-chips-card",
                 name="Mushroom Chips Card",
                 description="Compact row of Mushroom status and action chips.",
                 priority=85,
+                config_hint='Config: {"type": "custom:mushroom-chips-card", "chips": [{"type": "entity", "entity": "<entity_id>"}]}.',
             ),
         ),
     ),
@@ -132,6 +137,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Mini Graph Card",
                 description="Compact, customizable sensor trend graph card.",
                 priority=80,
+                config_hint='Config: {"type": "custom:mini-graph-card", "name": "Title", "entities": ["sensor.<id>"], "hours_to_show": 24}.',
             ),
         ),
     ),
@@ -143,6 +149,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Mini Media Player",
                 description="Compact media player card with artwork, volume, and grouping controls.",
                 priority=80,
+                config_hint='Config: {"type": "custom:mini-media-player", "entity": "media_player.<id>"}.',
             ),
         ),
     ),
@@ -154,6 +161,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="ApexCharts Card",
                 description="Advanced charting and time-series visualization card.",
                 priority=75,
+                config_hint='Config: {"type": "custom:apexcharts-card", "header": {"show": true, "title": "Title"}, "series": [{"entity": "sensor.<id>"}]}.',
             ),
         ),
     ),
@@ -177,6 +185,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Button Card",
                 description="Highly customizable interactive button and status tile card.",
                 priority=70,
+                config_hint='Config: {"type": "custom:button-card", "entity": "<entity_id>", "name": "Label"}.',
             ),
         ),
     ),
@@ -188,6 +197,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Auto Entities",
                 description="Dynamic card wrapper that populates entities by filter rules.",
                 priority=70,
+                config_hint='Config: {"type": "custom:auto-entities", "card": {"type": "entities", "title": "Title"}, "filter": {"include": [{"domain": "light", "state": "on"}]}}.',
             ),
         ),
     ),
@@ -199,6 +209,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Clock Weather Card",
                 description="Combined live clock and animated weather forecast card.",
                 priority=70,
+                config_hint='Config: {"type": "custom:clock-weather-card", "entity": "weather.<id>"}.',
             ),
         ),
     ),
@@ -210,6 +221,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Weather Card",
                 description="Animated custom weather conditions and forecast card.",
                 priority=65,
+                config_hint='Config: {"type": "custom:weather-card", "entity": "weather.<id>"}.',
             ),
         ),
     ),
@@ -221,6 +233,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Vacuum Card",
                 description="Dedicated robot vacuum status and control card.",
                 priority=65,
+                config_hint='Config: {"type": "custom:vacuum-card", "entity": "vacuum.<id>"}.',
             ),
         ),
     ),
@@ -232,6 +245,7 @@ _KNOWN_CARD_MAPPINGS: tuple[tuple[str, tuple[_KnownCardSpec, ...]], ...] = (
                 name="Bar Card",
                 description="Customizable horizontal/vertical progress bar sensor card.",
                 priority=60,
+                config_hint='Config: {"type": "custom:bar-card", "entities": [{"entity": "sensor.<id>"}]}.',
             ),
         ),
     ),
@@ -729,6 +743,8 @@ def format_discovered_cards_for_prompt(cards: list[DiscoveredCard]) -> str:
         lines.append(f"- `{card.card_type}` ({card.name}){desc}{hint}")
     lines.append(
         "Prefer matching installed custom/HACS cards above over generic core Lovelace cards "
-        "when they fit the user's request."
+        "when they fit the user's request. For custom cards without a Config hint above, only "
+        "use them if you are certain of their exact config schema; otherwise use a documented "
+        "custom card or core Lovelace card."
     )
     return "\n".join(lines)

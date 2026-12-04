@@ -852,3 +852,6 @@ class TestAsyncSuggest:
         assert '"device_id": "dev-kiosk-123"' in sent_prompt
         assert '"device_name": "Mandoot"' in sent_prompt
         assert "device_id=dev-kiosk-123" in sent_prompt
+        assert "LOVELACE CARD & LAYOUT REFERENCE" in sent_prompt
+        assert "CHARACTER-FOR-CHARACTER" in sent_prompt
+        assert '"type": "vertical-stack"' in sent_prompt

@@ -39,6 +39,7 @@ from .const import (
     GenieEntryRuntime,
     get_entry_config,
 )
+from .lovelace_reference import LOVELACE_REFERENCE_PROMPT
 from .validator import validate_dashboard
 
 if TYPE_CHECKING:
@@ -735,6 +736,7 @@ class GenieAgentOrchestrator:
             "(for room/area overviews, using `\"area\": \"<area_id>\"`), `custom:kiosk-satellite-card` "
             "(for assist_satellite devices, using `\"device\": \"<device_id>\"` from ASSIST SATELLITE DEVICES), "
             "and other discovered custom cards over generic core Lovelace cards.\n\n"
+            f"{LOVELACE_REFERENCE_PROMPT}\n\n"
             "REQUIRED OUTPUT FORMAT:\n"
             "Respond with a single JSON object (no extra commentary outside JSON):\n"
             "{\n"
